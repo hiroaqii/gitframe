@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const chasen = @import("chasen");
-const ui = @import("chasen_ui");
+const ui = chasen.ui;
 
 pub const footer_rows: u16 = 1;
 pub const page_bar_label_row: u16 = 0;

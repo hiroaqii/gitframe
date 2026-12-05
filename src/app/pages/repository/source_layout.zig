@@ -1,6 +1,6 @@
 //! Borrowed Repository rows shared by drawing, navigation and pointer mapping.
 const std = @import("std");
-const projection = @import("chasen_ui").text_projection;
+const projection = @import("chasen").ui.text_projection;
 const wrap = @import("../../../line_wrap.zig");
 const source = @import("../../../repository/source.zig");
 const model = @import("model.zig");

@@ -1,7 +1,7 @@
 //! History three-pane interaction state and pure layout/navigation transitions.
 
 const std = @import("std");
-const ui = @import("chasen_ui");
+const ui = @import("chasen").ui;
 
 const default_left_width_numerator: u32 = 3;
 const default_left_width_denominator: u32 = 5;

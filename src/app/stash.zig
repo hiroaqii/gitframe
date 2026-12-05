@@ -1,5 +1,5 @@
 const std = @import("std");
-const ui = @import("chasen_ui");
+const ui = @import("chasen").ui;
 const root_capability = @import("../repo/root_capability.zig");
 pub const Scope = @import("../git/stash.zig").Scope;
 

@@ -2,7 +2,7 @@
 
 const std = @import("std");
 const chasen = @import("chasen");
-const ui = @import("chasen_ui");
+const ui = chasen.ui;
 const app_mod = @import("../../app.zig");
 const app_commit_panel = @import("../commit_panel.zig");
 const app_shell_layout = @import("../shell_layout.zig");

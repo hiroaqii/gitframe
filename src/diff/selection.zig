@@ -1,7 +1,7 @@
 const std = @import("std");
 const diff_file = @import("file.zig");
 const diff_parser = @import("parser.zig");
-const text_projection = @import("chasen_ui").text_projection;
+const text_projection = @import("chasen").ui.text_projection;
 
 const review_tab_width: usize = 4;
 

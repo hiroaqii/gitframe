@@ -1,7 +1,7 @@
 //! History catalog ownership and viewport navigation.
 
 const std = @import("std");
-const ui = @import("chasen_ui");
+const ui = @import("chasen").ui;
 const git_history = @import("../../../git/history.zig");
 
 /// The catalog context and range hint stay above the scrolling commit list.

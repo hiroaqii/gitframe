@@ -10,7 +10,7 @@ const std = @import("std");
 const content_fingerprint = @import("../../../content_fingerprint.zig");
 const root_capability = @import("../../../repo/root_capability.zig");
 const source = @import("../../../repository/source.zig");
-const text_projection = @import("chasen_ui").text_projection;
+const text_projection = @import("chasen").ui.text_projection;
 
 const Fingerprint = content_fingerprint.Fingerprint;
 const repository_tab_width: usize = 4;

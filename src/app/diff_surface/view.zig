@@ -5,7 +5,7 @@
 
 const std = @import("std");
 const chasen = @import("chasen");
-const ui = @import("chasen_ui");
+const ui = chasen.ui;
 const draw = @import("draw");
 const theme = @import("theme");
 const diff_surface = @import("../diff_surface.zig");

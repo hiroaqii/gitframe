@@ -2,7 +2,7 @@
 //! Each caller retains its list, selection, task ownership, and action routing.
 
 const chasen = @import("chasen");
-const ui = @import("chasen_ui");
+const ui = chasen.ui;
 const draw = @import("draw");
 const theme = @import("theme");
 const key_input = @import("key_input.zig");

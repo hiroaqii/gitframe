@@ -1,5 +1,5 @@
 const std = @import("std");
-const ui = @import("chasen_ui");
+const ui = @import("chasen").ui;
 const diff_parser = @import("diff/parser.zig");
 const diff_render = @import("diff/render.zig");
 const diff_view_model = @import("diff/view_model.zig");

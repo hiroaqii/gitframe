@@ -134,9 +134,7 @@ GitFrame is intentionally scoped and does not aim to provide:
 
 GitFrame is written in Zig and built on:
 
-- [Chasen](https://github.com/hiroaqii/chasen) for the terminal runtime and
-  effect boundary;
-- [Chasen UI](https://github.com/hiroaqii/chasen-ui) for reusable TUI
-  components;
+- [Chasen](https://github.com/hiroaqii/chasen) for the terminal runtime,
+  effect boundary, and reusable TUI components.
 - [flow-syntax](https://github.com/neurocyte/flow-syntax) for optional syntax
   highlighting.

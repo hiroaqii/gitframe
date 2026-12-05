@@ -3,7 +3,7 @@
 
 const std = @import("std");
 const chasen = @import("chasen");
-const ui = @import("chasen_ui");
+const ui = chasen.ui;
 const text_presentation = ui.text_presentation;
 const draw = @import("draw");
 const keymap = @import("keymap");

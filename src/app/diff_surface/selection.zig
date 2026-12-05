@@ -14,7 +14,7 @@ const diff_selection = @import("../../diff/selection.zig");
 const diff_source = @import("../../diff/source.zig");
 const repository_source = @import("../../repository/source.zig");
 const root_capability = @import("../../repo/root_capability.zig");
-const text_projection = @import("chasen_ui").text_projection;
+const text_projection = @import("chasen").ui.text_projection;
 
 const Fingerprint = content_fingerprint.Fingerprint;
 const review_tab_width: usize = 4;

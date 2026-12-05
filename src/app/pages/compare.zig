@@ -1,7 +1,7 @@
 //! Retained state owner for live committed branch comparison.
 
 const std = @import("std");
-const ui = @import("chasen_ui");
+const ui = @import("chasen").ui;
 const app_state = @import("../state.zig");
 const app_prompt = @import("../prompt.zig");
 const app_load = @import("../load.zig");

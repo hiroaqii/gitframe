@@ -1,7 +1,7 @@
 //! Changes stash dialog and its concrete mutation lifecycle.
 const std = @import("std");
 const chasen = @import("chasen");
-const ui = @import("chasen_ui");
+const ui = chasen.ui;
 const stash = @import("../stash.zig");
 const actions = @import("../actions.zig");
 const requests = @import("../git_requests.zig");

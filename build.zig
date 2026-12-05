@@ -16,26 +16,10 @@ pub fn build(b: *std.Build) void {
         "Run aggregate tests matching any filter",
     ) orelse &.{};
 
-    const chasen_dep = b.dependency("chasen", .{
+    const chasen_mod = b.dependency("chasen", .{
         .target = target,
         .optimize = optimize,
-    });
-    const chasen_ui_dep = b.dependency("chasen_ui", .{
-        .target = target,
-        .optimize = optimize,
-    });
-    const chasen_mod = chasen_dep.module("chasen");
-    if (target.result.os.tag == .macos and b.graph.host.result.os.tag == .macos and !target.query.isNative()) {
-        // Explicit macOS targets need the SDK paths for Chasen's frameworks and their libraries.
-        // The selected Xcode SDK can change between build configurations.
-        b.graph.poisonCache();
-        const sdk = std.mem.trimEnd(u8, b.run(&.{ "xcrun", "--sdk", "macosx", "--show-sdk-path" }), "\r\n");
-        chasen_mod.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
-        chasen_mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
-    }
-    const chasen_ui_mod = chasen_ui_dep.module("chasen_ui");
-    // Keep Chasen types shared across GitFrame and its Chasen UI consumer.
-    chasen_ui_mod.addImport("chasen", chasen_mod);
+    }).module("chasen");
     const draw_mod = b.createModule(.{
         .root_source_file = b.path("src/draw.zig"),
         .target = target,
@@ -71,9 +55,8 @@ pub fn build(b: *std.Build) void {
     const build_options_mod = build_options.createModule();
 
     const mod = mod: {
-        const base_imports: [6]std.Build.Module.Import = .{
+        const base_imports: [5]std.Build.Module.Import = .{
             .{ .name = "chasen", .module = chasen_mod },
-            .{ .name = "chasen_ui", .module = chasen_ui_mod },
             .{ .name = "draw", .module = draw_mod },
             .{ .name = "theme", .module = theme_mod },
             .{ .name = "keymap", .module = keymap_mod },
@@ -99,7 +82,7 @@ pub fn build(b: *std.Build) void {
                     .optimize = optimize,
                     .@"use-llvm" = true,
                 }) orelse return;
-                const flow_imports: [7]std.Build.Module.Import = base_imports ++ .{
+                const flow_imports: [6]std.Build.Module.Import = base_imports ++ .{
                     std.Build.Module.Import{ .name = "flow_syntax", .module = flow_syntax_dep.module("syntax") },
                 };
                 break :mod b.addModule("gitframe", .{
@@ -132,7 +115,6 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "gitframe", .module = mod },
                 .{ .name = "chasen", .module = chasen_mod },
-                .{ .name = "chasen_ui", .module = chasen_ui_mod },
                 .{ .name = "build_options", .module = build_options_mod },
             },
         }),
@@ -160,7 +142,8 @@ pub fn build(b: *std.Build) void {
     package_root_test_step.dependOn(&run_mod_tests.step);
 
     const ui_consumer_tests = b.addTest(.{
-        .root_module = chasen_ui_mod,
+        // Run the widget suite with the same module instance that GitFrame uses.
+        .root_module = chasen_mod.import_table.get("chasen_ui").?,
         .use_llvm = if (target.result.os.tag == .linux) true else null,
         .use_lld = if (target.result.os.tag == .linux) true else null,
     });
@@ -213,7 +196,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "chasen_ui", .module = chasen_ui_mod },
+                .{ .name = "chasen", .module = chasen_mod },
             },
         }),
         .filters = test_filters,
@@ -228,7 +211,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "chasen_ui", .module = chasen_ui_mod },
+                .{ .name = "chasen", .module = chasen_mod },
             },
         }),
         .filters = test_filters,
@@ -313,7 +296,6 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "chasen", .module = chasen_mod },
-                .{ .name = "chasen_ui", .module = chasen_ui_mod },
                 .{ .name = "draw", .module = draw_mod },
                 .{ .name = "theme", .module = theme_mod },
                 .{ .name = "keymap", .module = keymap_mod },
@@ -352,7 +334,6 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{
                     .{ .name = "flow_syntax", .module = flow_syntax_dep.module("syntax") },
                     .{ .name = "chasen", .module = chasen_mod },
-                    .{ .name = "chasen_ui", .module = chasen_ui_mod },
                     .{ .name = "draw", .module = draw_mod },
                     .{ .name = "theme", .module = theme_mod },
                     .{ .name = "keymap", .module = keymap_mod },
@@ -373,7 +354,6 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{
                     .{ .name = "flow_syntax", .module = flow_syntax_dep.module("syntax") },
                     .{ .name = "chasen", .module = chasen_mod },
-                    .{ .name = "chasen_ui", .module = chasen_ui_mod },
                 },
             }),
         });
@@ -391,7 +371,6 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{
                     .{ .name = "flow_syntax", .module = flow_syntax_dep.module("syntax") },
                     .{ .name = "chasen", .module = chasen_mod },
-                    .{ .name = "chasen_ui", .module = chasen_ui_mod },
                 },
             }),
         });

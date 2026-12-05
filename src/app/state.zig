@@ -1,6 +1,6 @@
 const std = @import("std");
 const git_ops = @import("git_ops.zig");
-const ui = @import("chasen_ui");
+const ui = @import("chasen").ui;
 const app_prompt = @import("prompt.zig");
 const git_branch_status = @import("../git/branch_status.zig");
 const git_ref = @import("../git/ref.zig");

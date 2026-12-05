@@ -5,12 +5,8 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .chasen = .{
-            .url = "git+https://github.com/hiroaqii/chasen.git#31e34e37377f6b8f4214973efd858889cbb167c8",
-            .hash = "chasen-0.1.5-lvlHSV0SDACerJuV-KL9pv0o9XTKMi-XQU6DqWVVSeKI",
-        },
-        .chasen_ui = .{
-            .url = "git+https://github.com/hiroaqii/chasen-ui.git#05c70aed43599b63f1f28c605845cb72ef862582",
-            .hash = "chasen_ui-0.1.5-ATsSa3hWCgC3MNjHPQn5LIQx09Q1EQUyTQTY6tKBkTEk",
+            .url = "https://github.com/hiroaqii/chasen/releases/download/chasen-v0.2.0/chasen-0.2.0.tar.gz",
+            .hash = "chasen-0.2.0-lvlHSSREAADHoXoTbFv_BnC50ZDhIg-_JZmTs5Hv5QLF",
         },
         .flow_syntax = .{
             .url = "git+https://github.com/neurocyte/flow-syntax?ref=master#6a34d9c3ee42c226a56833f6484831097d10062e",

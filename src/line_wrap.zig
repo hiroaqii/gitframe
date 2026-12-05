@@ -1,6 +1,6 @@
 //! Borrowed line fragments. Projection owns grapheme, byte and source TAB geometry.
 const std = @import("std");
-const projection = @import("chasen_ui").text_projection;
+const projection = @import("chasen").ui.text_projection;
 
 pub const Fragment = struct {
     tokens: projection.TokenIterator,

@@ -7,7 +7,7 @@
 //! separate coordinate systems.
 
 const std = @import("std");
-const text_projection = @import("chasen_ui").text_projection;
+const text_projection = @import("chasen").ui.text_projection;
 const content_fingerprint = @import("../content_fingerprint.zig");
 const selected_document = @import("document.zig");
 

@@ -1,5 +1,5 @@
 const std = @import("std");
-const ui = @import("chasen_ui");
+const ui = @import("chasen").ui;
 const repo_discovery = @import("../repo/discovery.zig");
 const text_edit = @import("text_edit.zig");
 

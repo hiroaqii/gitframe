@@ -1,6 +1,6 @@
 const std = @import("std");
 const chasen = @import("chasen");
-const ui = @import("chasen_ui");
+const ui = chasen.ui;
 const keymap = @import("keymap");
 const App = @import("../../app.zig").App;
 const stash = @import("../stash.zig");

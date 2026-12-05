@@ -7,7 +7,7 @@
 //! reload code can clear every borrow before replacing its arena.
 
 const std = @import("std");
-const ui = @import("chasen_ui");
+const ui = @import("chasen").ui;
 const prompt = @import("../prompt.zig");
 const context = @import("../../context.zig");
 const file_tree = @import("../../file_tree.zig");

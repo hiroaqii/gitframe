@@ -2,7 +2,7 @@
 
 const std = @import("std");
 const chasen = @import("chasen");
-const text_projection = @import("chasen_ui").text_projection;
+const text_projection = chasen.ui.text_projection;
 const draw = @import("draw");
 const keymap = @import("keymap");
 const theme = @import("theme");
