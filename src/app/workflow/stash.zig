@@ -83,11 +83,9 @@ pub const Controller = struct {
                             dialog.scope = .staged;
                         };
                     },
-                    .text => |text| if (dialog.focus == .message) {
-                        try dialog.edit(text);
-                    },
-                    .paste => |text| if (dialog.focus == .message) {
-                        try dialog.paste(text);
+                    .input => |event| if (dialog.focus == .message) {
+                        // The dialog already handles Enter, Tab and Escape in the input router.
+                        _ = try dialog.message.applyEvent(event);
                     },
                     else => unreachable,
                 }
@@ -108,7 +106,7 @@ pub const Controller = struct {
         const identity = self.repo.activeIdentity() orelse return;
         var snapshot = try stash.Snapshot.init(allocator, target.repo_root, self.repo.epoch(), identity, target.branch, target.oid);
         errdefer snapshot.deinit(allocator);
-        var input = try ui.TextInput.init(allocator, .{ .placeholder = "Optional message" });
+        var input = try ui.TextInput.init(allocator, stash.Create.message_options);
         errdefer input.deinit();
         self.state.deinit(allocator);
         self.state.create = .{ .snapshot = snapshot, .message = input };

@@ -218,6 +218,11 @@ from Repository, using the same keys, confirmation, cancellation, and retry flow
 | `P` | Push | Show the destination and confirm before pushing the current branch |
 | `U` | Pull | Fetch the upstream remote, then fast-forward the current branch when it is behind |
 
+Press `Tab` in the stash dialog to edit the optional message. It holds up to
+512 UTF-8 bytes. Text from a single keypress is accepted only if it fits in
+full. Pasting skips each character that would exceed the limit and converts
+each carriage return, line feed, or tab to a space.
+
 Applying a stash keeps the saved entry and does not restore its original
 staged/unstaged classification. Dropping a stash removes that saved entry;
 it does not discard the current worktree's changes.

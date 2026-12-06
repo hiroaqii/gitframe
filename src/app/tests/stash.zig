@@ -42,30 +42,41 @@ test "stash message owns q s space and paste with a UTF-8 byte bound" {
     const allocator = std.testing.allocator;
     var dialog = stash.Create{
         .snapshot = try stash.Snapshot.init(allocator, "/repo", 1, .{ .device = 1, .inode = 2 }, "main", oid),
-        .message = try ui.TextInput.init(allocator, .{}),
+        .message = try ui.TextInput.init(allocator, stash.Create.message_options),
         .focus = .message,
     };
     defer dialog.deinit(allocator);
+    const context: input.KeyContext = .{ .create_stash = &dialog };
     for ("q s", 0..) |cp, index| {
-        const msg = input.keyToMsg(.{ .create_stash = &dialog }, .{ .codepoint = cp, .text = "q s"[index .. index + 1] }).?;
-        try dialog.edit(msg.stash.text);
+        const msg = input.keyToMsg(context, .{ .codepoint = cp, .text = "q s"[index..][0..1] }).?;
+        try std.testing.expectEqual(.handled, try dialog.message.applyEvent(msg.stash.input));
     }
-    try dialog.paste("\n\t\x00界");
-    try std.testing.expectEqualStrings("q s  界", dialog.message.text());
+    _ = try dialog.message.applyEvent(.{ .paste = "\r\n\t\x00界" });
+    try std.testing.expectEqualStrings("q s   界", dialog.message.text());
     const formatted = try dialog.gitMessage(allocator);
     defer allocator.free(formatted);
-    try std.testing.expectEqualStrings("GitFrame [main]: q s  界", formatted);
+    try std.testing.expectEqualStrings("GitFrame [main]: q s   界", formatted);
     try dialog.edit(.clear);
+    for ([_]u21{ '\n', 0x7f, 0x85, 0x110000 }) |cp| try dialog.edit(.{ .insert = cp });
+    try std.testing.expectEqualStrings("", dialog.message.text());
     for (0..170) |_| try dialog.edit(.{ .insert = '界' });
     try dialog.edit(.{ .insert = '界' });
     try dialog.edit(.{ .insert = 'a' });
     try dialog.edit(.{ .insert = 'b' });
     try dialog.edit(.{ .insert = 'c' });
     try std.testing.expectEqual(@as(usize, 512), dialog.message.text().len);
+    try std.testing.expect(std.mem.endsWith(u8, dialog.message.text(), "ab"));
     try std.testing.expect(std.unicode.utf8ValidateSlice(dialog.message.text()));
-    try std.testing.expect(input.keyToMsg(.{ .create_stash = &dialog }, .{ .codepoint = chasen.Key.escape }).?.stash == .cancel);
+    for ([_]struct { key: u21, action: stash.Msg }{
+        .{ .key = chasen.Key.enter, .action = .confirm },
+        .{ .key = chasen.Key.tab, .action = .tab },
+        .{ .key = chasen.Key.escape, .action = .cancel },
+    }) |shortcut| {
+        const msg = input.keyToMsg(context, .{ .codepoint = shortcut.key }).?;
+        try std.testing.expectEqual(shortcut.action, msg.stash);
+    }
     dialog.focus = .scope;
-    try std.testing.expectEqual(@as(?message.Msg, null), input.keyToMsg(.{ .create_stash = &dialog }, .{ .codepoint = 'q' }));
+    try std.testing.expect(input.keyToMsg(context, .{ .codepoint = 'q' }) == null);
 }
 
 const Harness = struct {
@@ -109,7 +120,65 @@ const Harness = struct {
         self.app.repo_session.deinit(allocator);
         self.tmp.cleanup();
     }
+
+    fn dispatch(self: *Harness, ctx: *chasen.Ctx(message.Msg), event: chasen.Event) !void {
+        const msg = self.app.handleEvent(event) orelse return error.ExpectedStashInput;
+        try self.app.update(msg, ctx);
+    }
+
+    fn openMessage(self: *Harness, ctx: *chasen.Ctx(message.Msg)) !void {
+        try self.dispatch(ctx, .{ .key_press = .{ .codepoint = 's' } });
+        try self.dispatch(ctx, .{ .key_press = .{ .codepoint = chasen.Key.tab } });
+        try std.testing.expectEqual(.message, self.app.stash_workflow.create.?.focus);
+    }
 };
+
+test "stash message rejects an oversized key and pastes the scalars that fit" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    var ctx: chasen.testing.TestCtx(message.Msg) = undefined;
+    ctx.init(std.testing.allocator, std.testing.io);
+    defer ctx.deinit();
+    try harness.openMessage(&ctx.ctx);
+    const field = &harness.app.stash_workflow.create.?.message;
+    const prefix: [510]u8 = @splat('x');
+    try harness.dispatch(&ctx.ctx, .{ .paste = &prefix });
+    try harness.dispatch(&ctx.ctx, .{ .key_press = .{
+        .codepoint = chasen.Key.multicodepoint,
+        .text = "a界bc",
+    } });
+    try std.testing.expectEqualStrings(&prefix, field.text());
+    try std.testing.expectEqual(prefix.len, field.cursor);
+    try harness.dispatch(&ctx.ctx, .{ .paste = "a界bc" });
+    try std.testing.expectEqualStrings(prefix ++ "ab", field.text());
+}
+
+test "stash message inserts a whole flag before another regional indicator during a transition" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    var ctx: chasen.testing.TestCtx(message.Msg) = undefined;
+    ctx.init(std.testing.allocator, std.testing.io);
+    defer ctx.deinit();
+    try harness.openMessage(&ctx.ctx);
+    const dialog = &harness.app.stash_workflow.create.?;
+    const flag = "🇫🇷";
+    var text: [flag.len]u8 = undefined;
+    for ([_]chasen.Event{
+        .{ .key_press = .{ .codepoint = chasen.Key.multicodepoint, .text = &text } },
+        .{ .paste = &text },
+    }) |event| {
+        try dialog.edit(.clear);
+        try dialog.edit(.{ .insert = '🇮' });
+        try dialog.edit(.home);
+        text = flag.*;
+        harness.app.screen_transition = .{ .running = 1 };
+        try harness.dispatch(&ctx.ctx, event);
+        @memset(&text, 'x');
+        try std.testing.expect(harness.app.screen_transition == .idle);
+        try std.testing.expectEqualStrings("🇫🇷🇮", dialog.message.text());
+        try std.testing.expectEqual(flag.len, dialog.message.cursor);
+    }
+}
 
 test "stash confirmation survives auto reload, revalidates targets and refreshes exact failure" {
     const allocator = std.testing.allocator;
@@ -135,7 +204,7 @@ test "stash confirmation survives auto reload, revalidates targets and refreshes
     app.pages.changes.load.state = .{ .empty = .no_changes };
     app.reload_policy = .{ .activation = .forced, .interval_ns = 3 * std.time.ns_per_s };
     try app.update(.{ .stash = .tab }, &ctx.ctx);
-    try app.update(.{ .stash = .{ .paste = "kept through reload" } }, &ctx.ctx);
+    try harness.dispatch(&ctx.ctx, .{ .paste = "kept through reload" });
     try app.update(.auto_reload_tick, &ctx.ctx);
     try std.testing.expectEqualStrings("kept through reload", app.stash_workflow.create.?.message.text());
     try std.testing.expectEqual(.pending, app.pages.changes.activation.state.active.members.status);

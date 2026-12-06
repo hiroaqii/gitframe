@@ -1,8 +1,7 @@
 //! Concrete keyboard and paste mapping for the root shell.
 //!
 //! Mapping consumes a small immutable snapshot and returns `app_message.Msg`
-//! directly. Borrowed paste slices are valid only during synchronous event
-//! dispatch and are never retained here.
+//! directly. Key text and paste bytes are borrowed for the synchronous event dispatch.
 
 const std = @import("std");
 const chasen = @import("chasen");
@@ -113,7 +112,7 @@ pub fn eventToMsg(context: KeyContext, event: chasen.Event) ?app_message.Msg {
 
 fn pasteToMsg(context: KeyContext, text: []const u8) ?app_message.Msg {
     if (context.stash_catalog != null) return null;
-    if (context.create_stash != null) return .{ .stash = .{ .paste = text } };
+    if (context.create_stash != null) return .{ .stash = .{ .input = .{ .paste = text } } };
     if (context.command_line_active) return .{ .command_line = if (text.len > 0 and std.unicode.utf8ValidateSlice(text))
         .{ .paste = text }
     else
@@ -170,10 +169,9 @@ pub fn keyToMsg(context: KeyContext, key: chasen.Key) ?app_message.Msg {
         if (key.matches(chasen.Key.escape, .{})) return .{ .stash = .cancel };
         if (key.matches(chasen.Key.enter, .{})) return .{ .stash = .confirm };
         if (key.matches(chasen.Key.tab, .{})) return .{ .stash = .tab };
-        if (dialog.focus == .scope) {
-            if (key.matches(chasen.Key.up, .{})) return .{ .stash = .scope_previous };
-            if (key.matches(chasen.Key.down, .{})) return .{ .stash = .scope_next };
-        } else if (dialog.message.handleEvent(.{ .key_press = key })) |msg| return .{ .stash = .{ .text = msg } };
+        if (dialog.focus == .message) return .{ .stash = .{ .input = .{ .key_press = key } } };
+        if (key.matches(chasen.Key.up, .{})) return .{ .stash = .scope_previous };
+        if (key.matches(chasen.Key.down, .{})) return .{ .stash = .scope_next };
         return null;
     }
     if (context.command_line_active) return .{ .command_line = commandLineKeyToMsg(key) };

@@ -1,5 +1,6 @@
 const std = @import("std");
-const ui = @import("chasen").ui;
+const chasen = @import("chasen");
+const ui = chasen.ui;
 const root_capability = @import("../repo/root_capability.zig");
 pub const Scope = @import("../git/stash.zig").Scope;
 
@@ -54,9 +55,8 @@ pub const Msg = union(enum) {
     tab,
     scope_previous,
     scope_next,
-    text: ui.TextInput.Msg,
-    /// Borrowed event bytes, consumed only by synchronous App.update.
-    paste: []const u8,
+    /// Key text and paste bytes are borrowed only through synchronous App.update.
+    input: chasen.Event,
 };
 
 pub const Selection = struct {
@@ -118,28 +118,26 @@ pub const Create = struct {
     scope: Scope = .all,
     focus: enum { scope, message } = .scope,
 
+    pub const message_options: ui.TextInput.Options = .{
+        .placeholder = "Optional message",
+        .max_bytes = 512,
+        .paste_whitespace = .space,
+    };
+
     pub fn deinit(self: *Create, allocator: std.mem.Allocator) void {
         self.snapshot.deinit(allocator);
         self.message.deinit();
         self.* = undefined;
     }
 
+    /// Direct widget inserts accept controls. Keep programmatic stash edits single-line too.
     pub fn edit(self: *Create, msg: ui.TextInput.Msg) !void {
         if (msg == .insert) {
             const cp = msg.insert;
             if (cp < 0x20 or (cp >= 0x7f and cp <= 0x9f)) return;
-            const width = std.unicode.utf8CodepointSequenceLength(cp) catch return;
-            if (self.message.text().len + width > 512) return;
+            if (cp > 0x10ffff) return;
         }
         try self.message.update(msg);
-    }
-
-    pub fn paste(self: *Create, bytes: []const u8) !void {
-        const view = std.unicode.Utf8View.init(bytes) catch return;
-        var iter = view.iterator();
-        while (iter.nextCodepoint()) |cp| {
-            try self.edit(.{ .insert = if (cp == '\n' or cp == '\r' or cp == '\t') ' ' else cp });
-        }
     }
 
     pub fn gitMessage(self: *const Create, allocator: std.mem.Allocator) ![]u8 {
