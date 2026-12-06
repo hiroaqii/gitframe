@@ -112,7 +112,7 @@ pub fn eventToMsg(context: KeyContext, event: chasen.Event) ?app_message.Msg {
 
 fn pasteToMsg(context: KeyContext, text: []const u8) ?app_message.Msg {
     if (context.stash_catalog != null) return null;
-    if (context.create_stash != null) return .{ .stash = .{ .input = .{ .paste = text } } };
+    if (context.create_stash != null) return .{ .stash_input = .{ .paste = text } };
     if (context.command_line_active) return .{ .command_line = if (text.len > 0 and std.unicode.utf8ValidateSlice(text))
         .{ .paste = text }
     else
@@ -169,7 +169,7 @@ pub fn keyToMsg(context: KeyContext, key: chasen.Key) ?app_message.Msg {
         if (key.matches(chasen.Key.escape, .{})) return .{ .stash = .cancel };
         if (key.matches(chasen.Key.enter, .{})) return .{ .stash = .confirm };
         if (key.matches(chasen.Key.tab, .{})) return .{ .stash = .tab };
-        if (dialog.focus == .message) return .{ .stash = .{ .input = .{ .key_press = key } } };
+        if (dialog.focus == .message) return .{ .stash_input = .{ .key_press = key } };
         if (key.matches(chasen.Key.up, .{})) return .{ .stash = .scope_previous };
         if (key.matches(chasen.Key.down, .{})) return .{ .stash = .scope_next };
         return null;

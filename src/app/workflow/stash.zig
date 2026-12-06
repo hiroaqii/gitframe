@@ -83,14 +83,17 @@ pub const Controller = struct {
                             dialog.scope = .staged;
                         };
                     },
-                    .input => |event| if (dialog.focus == .message) {
-                        // The dialog already handles Enter, Tab and Escape in the input router.
-                        _ = try dialog.message.applyEvent(event);
-                    },
                     else => unreachable,
                 }
             },
         }
+    }
+
+    pub fn applyInput(self: Controller, event: chasen.Event) !ui.InputOutcome {
+        if (!self.overlay.isCreateStash()) return .ignored;
+        const dialog = if (self.state.create) |*value| value else return .ignored;
+        if (dialog.focus != .message) return .ignored;
+        return dialog.message.applyEvent(event);
     }
 
     fn open(self: Controller, allocator: std.mem.Allocator) !void {

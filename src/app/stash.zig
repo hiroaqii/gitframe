@@ -1,6 +1,5 @@
 const std = @import("std");
-const chasen = @import("chasen");
-const ui = chasen.ui;
+const ui = @import("chasen").ui;
 const root_capability = @import("../repo/root_capability.zig");
 pub const Scope = @import("../git/stash.zig").Scope;
 
@@ -55,8 +54,6 @@ pub const Msg = union(enum) {
     tab,
     scope_previous,
     scope_next,
-    /// Key text and paste bytes are borrowed only through synchronous App.update.
-    input: chasen.Event,
 };
 
 pub const Selection = struct {

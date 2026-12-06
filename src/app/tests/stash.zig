@@ -49,7 +49,7 @@ test "stash message owns q s space and paste with a UTF-8 byte bound" {
     const context: input.KeyContext = .{ .create_stash = &dialog };
     for ("q s", 0..) |cp, index| {
         const msg = input.keyToMsg(context, .{ .codepoint = cp, .text = "q s"[index..][0..1] }).?;
-        try std.testing.expectEqual(.handled, try dialog.message.applyEvent(msg.stash.input));
+        try std.testing.expectEqual(.handled, try dialog.message.applyEvent(msg.stash_input));
     }
     _ = try dialog.message.applyEvent(.{ .paste = "\r\n\t\x00界" });
     try std.testing.expectEqualStrings("q s   界", dialog.message.text());
@@ -132,6 +132,56 @@ const Harness = struct {
         try std.testing.expectEqual(.message, self.app.stash_workflow.create.?.focus);
     }
 };
+
+test "ignored stash keys preserve diagnostics and waiting transitions" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    var ctx: chasen.testing.TestCtx(message.Msg) = undefined;
+    ctx.init(std.testing.allocator, std.testing.io);
+    defer ctx.deinit();
+    try harness.openMessage(&ctx.ctx);
+    const app = &harness.app;
+    app.pages.changes.activation.state.active.members.status = .failed;
+    try harness.dispatch(&ctx.ctx, .{ .key_press = .{ .codepoint = chasen.Key.enter } });
+    const stale = "stash target is stale; cancel and reload";
+    try std.testing.expectEqualStrings(stale, app.pages.changes.status.text());
+    app.status.set("stash target changed", .{});
+    for ([_]chasen.Key{
+        .{ .codepoint = chasen.Key.f3 },
+        .{ .codepoint = 'x', .text = "x", .mods = .{ .ctrl = true } },
+    }) |key| {
+        ctx.resetTransient();
+        app.screen_transition.arm(@import("../page.zig").RequestIdentity.changes(1, 2));
+        if (app.handleEvent(.{ .key_press = key })) |msg| {
+            try app.update(msg, &ctx.ctx);
+            try std.testing.expect(ctx.redrawSuppressed());
+        }
+        try std.testing.expectEqualStrings("stash target changed", app.status.text());
+        try std.testing.expectEqualStrings(stale, app.pages.changes.status.text());
+        try std.testing.expect(app.screen_transition == .waiting);
+        try std.testing.expectEqualStrings("", app.stash_workflow.dialog().?.message.text());
+    }
+
+    ctx.resetTransient();
+    app.screen_transition = .{ .running = 1 };
+    try harness.dispatch(&ctx.ctx, .{ .key_press = .{ .codepoint = chasen.Key.f3 } });
+    try std.testing.expect(app.screen_transition == .idle);
+    try std.testing.expect(!ctx.redrawSuppressed());
+    try std.testing.expectEqualStrings("stash target changed", app.status.text());
+    try std.testing.expectEqualStrings(stale, app.pages.changes.status.text());
+
+    ctx.resetTransient();
+    try harness.dispatch(&ctx.ctx, .{ .key_press = .{ .codepoint = 'x', .text = "x" } });
+    try std.testing.expectEqualStrings("x", app.stash_workflow.dialog().?.message.text());
+    try std.testing.expectEqualStrings("", app.status.text());
+    try std.testing.expectEqualStrings("", app.pages.changes.status.text());
+    try std.testing.expect(!ctx.redrawSuppressed());
+
+    app.pages.changes.status.set(stale, .{});
+    try harness.dispatch(&ctx.ctx, .{ .paste = "" });
+    try std.testing.expectEqualStrings("", app.pages.changes.status.text());
+    try std.testing.expectEqualStrings("x", app.stash_workflow.dialog().?.message.text());
+}
 
 test "stash message rejects an oversized key and pastes the scalars that fit" {
     var harness = try Harness.init();

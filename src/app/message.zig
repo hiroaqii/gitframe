@@ -94,6 +94,8 @@ pub const Msg = union(enum) {
     history: history_page.Msg,
     command_line: command_line.Msg,
     stash: @import("stash.zig").Msg,
+    /// Borrowed field input, applied before deciding whether this is a user action.
+    stash_input: chasen.Event,
     mouse_selection_drag: MouseSelectionContinuation,
     mouse_selection_release: MouseSelectionContinuation,
     drag_auto_scroll_tick: u64,

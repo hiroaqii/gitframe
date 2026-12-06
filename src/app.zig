@@ -526,16 +526,30 @@ pub const App = struct {
     }
 
     pub fn update(self: *App, incoming: Msg, ctx: *chasen.Ctx(Msg)) !void {
-        self.redraw_plan = .{};
-        self.clearTransitionPublications();
         errdefer {
             _ = self.screen_transition.cancel();
             self.clearTransitionPublications();
         }
-        const msg = if (incoming == .transition_input) blk: {
-            if (self.screen_transition.cancel()) self.redraw_plan.requireFrame();
-            break :blk self.shellInputView().handleEvent(incoming.transition_input) orelse .transition_cancel;
-        } else incoming;
+        const transition_input = incoming == .transition_input;
+        const transition_was_visible = transition_input and self.screen_transition.cancel();
+        var msg: Msg = if (transition_input)
+            self.shellInputView().handleEvent(incoming.transition_input) orelse .transition_cancel
+        else
+            incoming;
+        if (msg == .stash_input) switch (try self.stashWorkflow().applyInput(msg.stash_input)) {
+            .handled => {},
+            .submit => msg = .{ .stash = .confirm },
+            // Paste belongs to the dialog even if the field accepts no bytes.
+            .ignored => if (msg.stash_input == .key_press) {
+                if (!transition_input) {
+                    ctx.redraw().skip();
+                    return;
+                }
+                msg = .transition_cancel;
+            },
+        };
+        self.redraw_plan = .{ .frame_required = transition_was_visible };
+        self.clearTransitionPublications();
         const interrupts_transition = switch (msg) {
             .terminal_resized => |size| self.terminal_size.width != 0 and !std.meta.eql(size, self.terminal_size),
             .focus_lost => true,
@@ -550,7 +564,7 @@ pub const App = struct {
 
         switch (msg) {
             .transition_input => unreachable,
-            .transition_cancel => {},
+            .transition_cancel, .stash_input => {},
             .transition_frame => {
                 if (self.screen_transition.step()) self.redraw_plan.requireFrame() else self.redraw_plan.requestSkip();
                 if (self.screen_transition == .running) ctx.frame().request();
