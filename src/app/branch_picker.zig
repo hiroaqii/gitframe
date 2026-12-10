@@ -58,7 +58,7 @@ pub fn viewFrame(surface: *chasen.Surface, palette: theme.Palette, title: []cons
         .border_style = palette.style(.accent),
     }) orelse return null;
     var dialog = frame.dialogSurface();
-    dialog.fillAll(.{ .char = .{ .grapheme = " ", .width = 1 }, .style = .{} });
+    dialog.fillAllBorrowed(.{ .char = .{ .grapheme = " ", .width = 1 }, .style = .{} });
     frame.view();
     return frame;
 }
@@ -78,7 +78,10 @@ pub fn viewFilter(surface: *chasen.Surface, row: u16, palette: theme.Palette, op
         try draw.copyClippedTextAt(&query_surface, 0, 0, opts.query, .{});
     }
     if (opts.query_mode and opts.show_cursor) {
-        surface.showCursor(@min(size.width - 1, prefix_width + surface.displayWidth(opts.query)), row);
+        surface.showCursor(.{
+            .col = @min(size.width - 1, prefix_width + surface.displayWidth(opts.query)),
+            .row = row,
+        });
     }
 }
 

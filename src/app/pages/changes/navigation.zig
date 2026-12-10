@@ -2956,8 +2956,8 @@ test "wrap mouse hits share paired fragments and copy only original source bytes
     defer rendered.deinit();
     try diff_render.renderFile(&rendered.surface, files[0], .{ .requested_mode = .side_by_side, .line_wrap = true });
     const render_new = diff_render.cursor_gutter_width + geometry.new.col + gutter;
-    try rendered.expectCellText(render_new, first_row + 1, "界");
-    try rendered.expectCellText(render_new, first_row + 2, "n");
+    try rendered.expectCellText(.{ .col = render_new, .row = first_row + 1 }, "界");
+    try rendered.expectCellText(.{ .col = render_new, .row = first_row + 2 }, "n");
 }
 
 test "unified body always selects complete marker-prefixed diff rows" {

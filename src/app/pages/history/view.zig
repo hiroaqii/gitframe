@@ -772,13 +772,13 @@ fn drawProjectedWindow(
     var col = start_col;
     while (visible.next()) |segment| switch (segment.materialization) {
         .source => |bytes| {
-            _ = surface.borrowTextAt(col, row, bytes, style);
+            _ = surface.borrowTextAt(.{ .col = col, .row = row }, bytes, style);
             col +|= @intCast(@min(chasen.text.displayWidth(bytes), std.math.maxInt(u16)));
         },
         .spaces => |count| {
             var index: usize = 0;
             while (index < count and col < start_col +| width) : (index += 1) {
-                _ = surface.borrowTextAt(col, row, " ", style);
+                _ = surface.borrowTextAt(.{ .col = col, .row = row }, " ", style);
                 col +|= 1;
             }
         },
@@ -1279,7 +1279,10 @@ const CatalogRowPresentation = struct {
 
     fn prefill(self: CatalogRowPresentation, surface: *chasen.Surface, row: u16, palette: theme.Palette) void {
         const bg = self.background(palette) orelse return;
-        surface.fill(.{ .col = 0, .row = row, .width = surface.size().width, .height = 1 }, .{ .style = .{ .bg = bg } });
+        surface.fillBorrowed(
+            .{ .col = 0, .row = row, .width = surface.size().width, .height = 1 },
+            .{ .style = .{ .bg = bg } },
+        );
     }
 
     fn style(self: CatalogRowPresentation, palette: theme.Palette, role: theme.Role) chasen.TextStyle {
@@ -1417,37 +1420,88 @@ test "History preview three pane renders focus structured detail and flat files"
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "Count: 3") != null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "src/history/preview-with") != null);
     const layout = pickerLayout(rendered.surface.size(), page_state.interaction_state);
-    try rendered.expectCellText(layout.outer_divider.col, 0, "│");
-    const divider_cell = rendered.surface.readCell(layout.outer_divider.col, 0) orelse return error.ExpectedOuterDivider;
+    try rendered.expectCellText(.{ .col = layout.outer_divider.col, .row = 0 }, "│");
+    const divider_cell = rendered.surface.readCell(.{
+        .col = layout.outer_divider.col,
+        .row = 0,
+    }) orelse return error.ExpectedOuterDivider;
     try std.testing.expect(divider_cell.style.fg.eql(palette.color(.muted)));
-    try rendered.expectCellText(layout.inner_divider.col, layout.inner_divider.row, "─");
-    const horizontal_divider_cell = rendered.surface.readCell(layout.inner_divider.col, layout.inner_divider.row) orelse return error.ExpectedInnerDivider;
+    try rendered.expectCellText(
+        .{ .col = layout.inner_divider.col, .row = layout.inner_divider.row },
+        "─",
+    );
+    const horizontal_divider_cell = rendered.surface.readCell(.{
+        .col = layout.inner_divider.col,
+        .row = layout.inner_divider.row,
+    }) orelse return error.ExpectedInnerDivider;
     try std.testing.expect(horizontal_divider_cell.style.fg.eql(palette.color(.muted)));
-    try rendered.expectCellText(layout.files.col, layout.files.row, "C");
+    try rendered.expectCellText(.{ .col = layout.files.col, .row = layout.files.row }, "C");
     const files_body = paneBodyRect(layout.files);
-    try rendered.expectCellText(files_body.col, files_body.row, "M");
+    try rendered.expectCellText(.{ .col = files_body.col, .row = files_body.row }, "M");
     const columns = fileColumns(files_body.width, maxStatsWidths(&files).total());
-    try rendered.expectCellText(files_body.col + columns.path_col, files_body.row, "s");
-    try rendered.expectCellText(files_body.col + columns.stats_col + 1, files_body.row, "+");
-    try rendered.expectCellText(files_body.col + columns.stats_col, files_body.row + 1, "+");
-    try rendered.expectCellText(files_body.col + columns.stats_col + 5, files_body.row, "-");
-    try rendered.expectCellText(files_body.col + columns.stats_col + 4, files_body.row + 1, "-");
-    try rendered.expectCellText(files_body.col + files_body.width - 1, files_body.row, " ");
-    try rendered.expectCellText(files_body.col + files_body.width - 1, files_body.row + 1, " ");
-    const active_title = rendered.surface.readCell(layout.files.col, layout.files.row) orelse return error.ExpectedActivePaneTitle;
+    try rendered.expectCellText(
+        .{ .col = files_body.col + columns.path_col, .row = files_body.row },
+        "s",
+    );
+    try rendered.expectCellText(
+        .{ .col = files_body.col + columns.stats_col + 1, .row = files_body.row },
+        "+",
+    );
+    try rendered.expectCellText(
+        .{ .col = files_body.col + columns.stats_col, .row = files_body.row + 1 },
+        "+",
+    );
+    try rendered.expectCellText(
+        .{ .col = files_body.col + columns.stats_col + 5, .row = files_body.row },
+        "-",
+    );
+    try rendered.expectCellText(
+        .{ .col = files_body.col + columns.stats_col + 4, .row = files_body.row + 1 },
+        "-",
+    );
+    try rendered.expectCellText(
+        .{ .col = files_body.col + files_body.width - 1, .row = files_body.row },
+        " ",
+    );
+    try rendered.expectCellText(
+        .{ .col = files_body.col + files_body.width - 1, .row = files_body.row + 1 },
+        " ",
+    );
+    const active_title = rendered.surface.readCell(.{
+        .col = layout.files.col,
+        .row = layout.files.row,
+    }) orelse return error.ExpectedActivePaneTitle;
     try std.testing.expect(active_title.style.bold);
     try std.testing.expect(active_title.style.fg.eql(palette.color(.accent)));
-    const files_count = rendered.surface.readCell(layout.files.col + 14, layout.files.row) orelse return error.ExpectedFileCount;
+    const files_count = rendered.surface.readCell(.{
+        .col = layout.files.col + 14,
+        .row = layout.files.row,
+    }) orelse return error.ExpectedFileCount;
     try std.testing.expect(files_count.style.fg.eql(palette.color(.accent)));
-    const added_total = rendered.surface.readCell(layout.files.col + 18, layout.files.row) orelse return error.ExpectedAddedTotal;
-    const removed_total = rendered.surface.readCell(layout.files.col + 22, layout.files.row) orelse return error.ExpectedRemovedTotal;
+    const added_total = rendered.surface.readCell(.{
+        .col = layout.files.col + 18,
+        .row = layout.files.row,
+    }) orelse return error.ExpectedAddedTotal;
+    const removed_total = rendered.surface.readCell(.{
+        .col = layout.files.col + 22,
+        .row = layout.files.row,
+    }) orelse return error.ExpectedRemovedTotal;
     try std.testing.expect(added_total.style.eql(palette.boldStyle(.success)));
     try std.testing.expect(removed_total.style.eql(palette.boldStyle(.danger)));
-    const status_cell = rendered.surface.readCell(files_body.col, files_body.row) orelse return error.ExpectedFileStatus;
+    const status_cell = rendered.surface.readCell(.{
+        .col = files_body.col,
+        .row = files_body.row,
+    }) orelse return error.ExpectedFileStatus;
     try std.testing.expect(status_cell.style.bold);
     try std.testing.expect(status_cell.style.fg.eql(palette.color(.prompt)));
-    const added_cell = rendered.surface.readCell(files_body.col + columns.stats_col + 1, files_body.row) orelse return error.ExpectedAddedStats;
-    const removed_cell = rendered.surface.readCell(files_body.col + columns.stats_col + 5, files_body.row) orelse return error.ExpectedRemovedStats;
+    const added_cell = rendered.surface.readCell(.{
+        .col = files_body.col + columns.stats_col + 1,
+        .row = files_body.row,
+    }) orelse return error.ExpectedAddedStats;
+    const removed_cell = rendered.surface.readCell(.{
+        .col = files_body.col + columns.stats_col + 5,
+        .row = files_body.row,
+    }) orelse return error.ExpectedRemovedStats;
     try std.testing.expect(added_cell.style.bold);
     try std.testing.expect(added_cell.style.fg.eql(palette.color(.success)));
     try std.testing.expect(removed_cell.style.bold);
@@ -1471,9 +1525,15 @@ test "History preview three pane renders focus structured detail and flat files"
     try scrolled.init(120, 27);
     defer scrolled.deinit();
     try view(.{ .page_state = &page_state, .palette = palette }, &scrolled.surface);
-    try scrolled.expectCellText(files_body.col, files_body.row, "M");
-    try scrolled.expectCellText(files_body.col + columns.path_col, files_body.row, "r");
-    try scrolled.expectCellText(files_body.col + columns.stats_col + 1, files_body.row, "+");
+    try scrolled.expectCellText(.{ .col = files_body.col, .row = files_body.row }, "M");
+    try scrolled.expectCellText(
+        .{ .col = files_body.col + columns.path_col, .row = files_body.row },
+        "r",
+    );
+    try scrolled.expectCellText(
+        .{ .col = files_body.col + columns.stats_col + 1, .row = files_body.row },
+        "+",
+    );
 
     const blocks = [_]history_page.interaction.DetailBlock{.{
         .label = "Message: ",
@@ -1484,9 +1544,12 @@ test "History preview three pane renders focus structured detail and flat files"
     try wrapped.init(14, 3);
     defer wrapped.deinit();
     try drawDetailBlocks(&wrapped.surface, &blocks, .{}, palette);
-    try wrapped.expectCellText(9, 0, "a");
-    try wrapped.expectCellText(0, 1, "f");
-    const message_label = wrapped.surface.readCell(0, 0) orelse return error.ExpectedMessageLabel;
+    try wrapped.expectCellText(.{ .col = 9, .row = 0 }, "a");
+    try wrapped.expectCellText(.{ .col = 0, .row = 1 }, "f");
+    const message_label = wrapped.surface.readCell(.{
+        .col = 0,
+        .row = 0,
+    }) orelse return error.ExpectedMessageLabel;
     try std.testing.expect(message_label.style.fg.eql(palette.color(.prompt)));
     try std.testing.expect(!message_label.style.bold);
 
@@ -1577,21 +1640,24 @@ test "History range hint stays readable and fixed above commits only while usabl
         defer std.testing.allocator.free(snapshot);
         if (case.hint) |hint| {
             try std.testing.expect(std.mem.indexOf(u8, snapshot, hint) != null);
-            try rendered.expectCellText(row_prefix_width + 1, 1, "S");
+            try rendered.expectCellText(.{ .col = row_prefix_width + 1, .row = 1 }, "S");
             for (0..7) |offset| {
-                const cell = rendered.surface.readCell(row_prefix_width + @as(u16, @intCast(offset)), 1).?;
+                const cell = rendered.surface.readCell(.{
+                    .col = row_prefix_width + @as(u16, @intCast(offset)),
+                    .row = 1,
+                }).?;
                 try std.testing.expect(!cell.style.dim);
                 try std.testing.expect(cell.style.fg.eql(palette.color(.selection_action_fg)));
                 try std.testing.expect(cell.style.bg.eql(palette.color(.selection_action_bg)));
             }
-            const action = rendered.surface.readCell(row_prefix_width + 8, 1).?;
+            const action = rendered.surface.readCell(.{ .col = row_prefix_width + 8, .row = 1 }).?;
             try std.testing.expect(action.style.fg.eql(palette.color(.foreground)));
             try std.testing.expect(action.style.bg.eql(.default));
         } else {
             try std.testing.expect(std.mem.indexOf(u8, snapshot, "Space") == null);
-            try rendered.expectCellText(row_prefix_width, 1, " ");
+            try rendered.expectCellText(.{ .col = row_prefix_width, .row = 1 }, " ");
         }
-        try rendered.expectCellText(row_prefix_width, 2, "1");
+        try rendered.expectCellText(.{ .col = row_prefix_width, .row = 2 }, "1");
     }
 }
 
@@ -1671,14 +1737,20 @@ test "History catalog renders selected rows at 80x24 and 120x32" {
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "commit   subject") == null);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "HiHistory") == null);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "root subject") != null);
-        try rendered.expectCellText(row_prefix_width, 0, "g");
+        try rendered.expectCellText(.{ .col = row_prefix_width, .row = 0 }, "g");
         const layout = CommitRowLayout.init(size.width);
-        try rendered.expectCellText(layout.commit.col, 2, "1");
-        try rendered.expectCellText(layout.date.col, 2, "2");
-        try rendered.expectCellText(layout.author.col, 2, "A");
-        try rendered.expectCellText(layout.summary.col, 2, "[");
-        try std.testing.expectEqualStrings("4", rendered.surface.readCell(size.width - 2, 0).?.char.grapheme);
-        try std.testing.expectEqualStrings(" ", rendered.surface.readCell(size.width - 1, 0).?.char.grapheme);
+        try rendered.expectCellText(.{ .col = layout.commit.col, .row = 2 }, "1");
+        try rendered.expectCellText(.{ .col = layout.date.col, .row = 2 }, "2");
+        try rendered.expectCellText(.{ .col = layout.author.col, .row = 2 }, "A");
+        try rendered.expectCellText(.{ .col = layout.summary.col, .row = 2 }, "[");
+        try std.testing.expectEqualStrings("4", rendered.surface.readCell(.{
+            .col = size.width - 2,
+            .row = 0,
+        }).?.char.grapheme);
+        try std.testing.expectEqualStrings(" ", rendered.surface.readCell(.{
+            .col = size.width - 1,
+            .row = 0,
+        }).?.char.grapheme);
 
         const refs_width = chasen.text.displayWidth("[HEAD -> main]");
         for ([_]struct { col: u16, role: theme.Role }{
@@ -1689,7 +1761,10 @@ test "History catalog renders selected rows at 80x24 and 120x32" {
             .{ .col = layout.summary.col, .role = .prompt },
             .{ .col = layout.summary.col + refs_width + 1, .role = .foreground },
         }) |expected| {
-            const cell = rendered.surface.readCell(expected.col, 2) orelse return error.ExpectedHistoryField;
+            const cell = rendered.surface.readCell(.{
+                .col = expected.col,
+                .row = 2,
+            }) orelse return error.ExpectedHistoryField;
             try std.testing.expect(cell.style.fg.eql(palette.color(expected.role)));
             try std.testing.expect(cell.style.bg.eql(palette.color(.diff_selection_bg)));
         }
@@ -1703,35 +1778,50 @@ test "History catalog renders selected rows at 80x24 and 120x32" {
             .{ .col = layout.summary.col, .role = .prompt },
             .{ .col = layout.summary.col + selected_refs_width + 1, .role = .foreground },
         }) |expected| {
-            const cell = rendered.surface.readCell(expected.col, 4) orelse return error.ExpectedSelectedHistoryField;
+            const cell = rendered.surface.readCell(.{
+                .col = expected.col,
+                .row = 4,
+            }) orelse return error.ExpectedSelectedHistoryField;
             try std.testing.expect(cell.style.fg.eql(palette.color(expected.role)));
             try std.testing.expect(cell.style.bg.eql(palette.color(.diff_selection_bg)));
             try std.testing.expect(cell.style.bold);
         }
-        try rendered.expectCellText(0, 4, "›");
+        try rendered.expectCellText(.{ .col = 0, .row = 4 }, "›");
 
-        const merge_marker = rendered.surface.readCell(layout.topology.col, 2) orelse return error.ExpectedTopologyMarker;
+        const merge_marker = rendered.surface.readCell(.{
+            .col = layout.topology.col,
+            .row = 2,
+        }) orelse return error.ExpectedTopologyMarker;
         try std.testing.expectEqualStrings(PickerMarker.merge, merge_marker.char.grapheme);
         try std.testing.expect(merge_marker.style.fg.eql(palette.color(.info)));
         try std.testing.expect(!merge_marker.style.dim);
         try std.testing.expect(merge_marker.style.bg.eql(palette.color(.diff_selection_bg)));
-        const selected_root_marker = rendered.surface.readCell(layout.topology.col, 4) orelse return error.ExpectedTopologyMarker;
+        const selected_root_marker = rendered.surface.readCell(.{
+            .col = layout.topology.col,
+            .row = 4,
+        }) orelse return error.ExpectedTopologyMarker;
         try std.testing.expectEqualStrings(PickerMarker.root, selected_root_marker.char.grapheme);
         try std.testing.expect(selected_root_marker.style.fg.eql(palette.color(.accent)));
         try std.testing.expect(!selected_root_marker.style.dim);
         try std.testing.expect(selected_root_marker.style.bg.eql(palette.color(.diff_selection_bg)));
 
         for ([_]u16{ 2, 3, 4 }) |row| {
-            const cell = rendered.surface.readCell(1, row) orelse return error.ExpectedRangeMarker;
+            const cell = rendered.surface.readCell(.{
+                .col = 1,
+                .row = row,
+            }) orelse return error.ExpectedRangeMarker;
             try std.testing.expectEqualStrings(PickerMarker.range_selected, cell.char.grapheme);
             try std.testing.expect(cell.style.fg.eql(palette.color(.accent)));
             try std.testing.expect(cell.style.bold);
             for (0..size.width) |col| {
-                try std.testing.expect(rendered.surface.readCell(@intCast(col), row).?.style.bg.eql(palette.color(.diff_selection_bg)));
+                try std.testing.expect(rendered.surface.readCell(.{
+                    .col = @intCast(col),
+                    .row = row,
+                }).?.style.bg.eql(palette.color(.diff_selection_bg)));
             }
         }
-        try rendered.expectCellText(layout.author.col + 6, 3, "界");
-        try rendered.expectCellText(layout.author.col + 10, 3, "e\u{301}");
+        try rendered.expectCellText(.{ .col = layout.author.col + 6, .row = 3 }, "界");
+        try rendered.expectCellText(.{ .col = layout.author.col + 10, .row = 3 }, "e\u{301}");
         if (size.width == 120) {
             try std.testing.expect(std.mem.indexOf(u8, snapshot, "Ada Lovelace") != null);
         }
@@ -1765,11 +1855,26 @@ test "History catalog renders selected rows at 80x24 and 120x32" {
             else
                 .default;
             for (0..80) |col| {
-                try std.testing.expect(selection_rendered.surface.readCell(@intCast(col), row).?.style.bg.eql(expected_bg));
+                try std.testing.expect(selection_rendered.surface.readCell(.{
+                    .col = @intCast(col),
+                    .row = row,
+                }).?.style.bg.eql(expected_bg));
             }
-            try selection_rendered.expectCellText(1, row, if (in_range) PickerMarker.range_selected else " ");
-            try selection_rendered.expectCellText(0, row, if (index == case.cursor) "›" else " ");
-            try std.testing.expectEqual(focused, selection_rendered.surface.readCell(row_prefix_width, row).?.style.bold);
+            try selection_rendered.expectCellText(
+                .{ .col = 1, .row = row },
+                if (in_range) PickerMarker.range_selected else " ",
+            );
+            try selection_rendered.expectCellText(
+                .{ .col = 0, .row = row },
+                if (index == case.cursor) "›" else " ",
+            );
+            try std.testing.expectEqual(
+                focused,
+                selection_rendered.surface.readCell(.{
+                    .col = row_prefix_width,
+                    .row = row,
+                }).?.style.bold,
+            );
         }
     }
     page_state.draft = .{ .range = 0 };
@@ -1791,10 +1896,16 @@ test "History catalog renders selected rows at 80x24 and 120x32" {
     try std.testing.expect(std.mem.indexOf(u8, detached_more_snapshot, "3 commits loaded · more available") != null);
     try std.testing.expect(std.mem.indexOf(u8, detached_more_snapshot, "Enter  Load 200 older commits…") != null);
     const load_more_row: u16 = @intCast(catalog.header_rows + page_state.catalog.records.items.len);
-    try detached_more.expectCellText(1, load_more_row, " ");
-    try std.testing.expect(detached_more.surface.readCell(79, load_more_row).?.style.bg.eql(detached_palette.color(.pane_cursor_bg)));
+    try detached_more.expectCellText(.{ .col = 1, .row = load_more_row }, " ");
+    try std.testing.expect(detached_more.surface.readCell(.{
+        .col = 79,
+        .row = load_more_row,
+    }).?.style.bg.eql(detached_palette.color(.pane_cursor_bg)));
     for (row_prefix_width..row_prefix_width + 7) |col| {
-        const cell = detached_more.surface.readCell(@intCast(col), load_more_row) orelse return error.ExpectedLoadMoreControl;
+        const cell = detached_more.surface.readCell(.{
+            .col = @intCast(col),
+            .row = load_more_row,
+        }) orelse return error.ExpectedLoadMoreControl;
         try std.testing.expect(cell.style.fg.eql(detached_palette.color(.selection_action_fg)));
         try std.testing.expect(cell.style.bg.eql(detached_palette.color(.selection_action_bg)));
     }
@@ -1817,10 +1928,10 @@ test "History catalog renders selected rows at 80x24 and 120x32" {
     defer appended.deinit();
     try viewPicker(.{ .page_state = &page_state, .palette = .default() }, &appended.surface, true);
     const appended_layout = CommitRowLayout.init(80);
-    try appended.expectCellText(appended_layout.commit.col, 5, "4");
-    try appended.expectCellText(appended_layout.date.col, 5, "1");
-    try appended.expectCellText(appended_layout.author.col, 5, "界");
-    try appended.expectCellText(appended_layout.summary.col, 5, "[");
+    try appended.expectCellText(.{ .col = appended_layout.commit.col, .row = 5 }, "4");
+    try appended.expectCellText(.{ .col = appended_layout.date.col, .row = 5 }, "1");
+    try appended.expectCellText(.{ .col = appended_layout.author.col, .row = 5 }, "界");
+    try appended.expectCellText(.{ .col = appended_layout.summary.col, .row = 5 }, "[");
 
     page_state.accepted = .{
         .request = .{
@@ -2033,15 +2144,15 @@ test "History fixed row fields clip ASCII wide and combining metadata without ov
     try drawCommitRow(&rendered.surface, 1, &unavailable, palette, .{});
 
     const layout = CommitRowLayout.init(80);
-    try rendered.expectCellText(layout.commit.col, 0, "1");
-    try rendered.expectCellText(layout.date.col, 0, "1");
-    try rendered.expectCellText(layout.author.col, 0, "界");
-    try rendered.expectCellText(layout.summary.col, 0, "[");
+    try rendered.expectCellText(.{ .col = layout.commit.col, .row = 0 }, "1");
+    try rendered.expectCellText(.{ .col = layout.date.col, .row = 0 }, "1");
+    try rendered.expectCellText(.{ .col = layout.author.col, .row = 0 }, "界");
+    try rendered.expectCellText(.{ .col = layout.summary.col, .row = 0 }, "[");
     const refs_width = chasen.text.displayWidth("[refs-wide-界界界]");
-    try rendered.expectCellText(layout.summary.col + refs_width + 1, 0, "a");
-    try rendered.expectCellText(layout.date.col, 1, "—");
-    try rendered.expectCellText(layout.author.col, 1, "a");
-    try rendered.expectCellText(layout.summary.col, 1, "s");
+    try rendered.expectCellText(.{ .col = layout.summary.col + refs_width + 1, .row = 0 }, "a");
+    try rendered.expectCellText(.{ .col = layout.date.col, .row = 1 }, "—");
+    try rendered.expectCellText(.{ .col = layout.author.col, .row = 1 }, "a");
+    try rendered.expectCellText(.{ .col = layout.summary.col, .row = 1 }, "s");
 
     const snapshot = try rendered.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(snapshot);

@@ -33,7 +33,7 @@ pub fn showInputCursor(surface: *chasen.Surface, col: u16, row: u16, text: []con
     const clamped_cursor = @min(cursor, text.len);
     const visible_start = inputVisibleStart(text, clamped_cursor, width);
     const text_width = chasen.text.displayWidth(text[visible_start..clamped_cursor]);
-    surface.showCursor(@min(size.width - 1, col +| text_width), row);
+    surface.showCursor(.{ .col = @min(size.width - 1, col +| text_width), .row = row });
 }
 
 test "input visibility keeps the cursor inside the viewport" {

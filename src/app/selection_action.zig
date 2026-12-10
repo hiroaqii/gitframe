@@ -126,7 +126,7 @@ pub fn drawStatusLine(
 ) !void {
     if (row >= surface.size().height or region.width == 0 or region.col >= surface.size().width) return;
     const width = @min(region.width, surface.size().width - region.col);
-    surface.fill(.{
+    surface.fillBorrowed(.{
         .col = region.col,
         .row = row,
         .width = width,
@@ -509,12 +509,30 @@ test "fixed selection status paints separate button foregrounds and backgrounds"
 
     try drawStatusLine(&test_surface.surface, 0, region, presentation, .{ .fg = label }, foreground, background);
     const layout = statusLayout(region, presentation);
-    try std.testing.expect(test_surface.surface.readCell(0, 0).?.style.fg.eql(label));
-    try std.testing.expect(test_surface.surface.readCell(layout.copy.?.col, 0).?.style.fg.eql(foreground));
-    try std.testing.expect(test_surface.surface.readCell(layout.clear.?.col, 0).?.style.fg.eql(foreground));
-    try std.testing.expect(test_surface.surface.readCell(layout.copy.?.col, 0).?.style.bg.eql(background));
-    try std.testing.expect(test_surface.surface.readCell(layout.clear.?.col, 0).?.style.bg.eql(background));
-    try std.testing.expect(test_surface.surface.readCell(layout.copy.?.col + layout.copy.?.width, 0).?.style.bg.eql(.default));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = 0,
+        .row = 0,
+    }).?.style.fg.eql(label));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = layout.copy.?.col,
+        .row = 0,
+    }).?.style.fg.eql(foreground));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = layout.clear.?.col,
+        .row = 0,
+    }).?.style.fg.eql(foreground));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = layout.copy.?.col,
+        .row = 0,
+    }).?.style.bg.eql(background));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = layout.clear.?.col,
+        .row = 0,
+    }).?.style.bg.eql(background));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = layout.copy.?.col + layout.copy.?.width,
+        .row = 0,
+    }).?.style.bg.eql(.default));
 }
 
 test "selection generation is monotonic and never uses zero" {

@@ -441,7 +441,11 @@ fn drawSidebarSeparator(surface: *chasen.Surface, sidebar_width: u16, palette: t
     if (size.width <= sidebar_width) return;
     var row: u16 = 0;
     while (row < size.height) : (row += 1) {
-        _ = surface.borrowTextAt(sidebar_width, row, "│", shellSeparatorStyle(palette));
+        _ = surface.borrowTextAt(
+            .{ .col = sidebar_width, .row = row },
+            "│",
+            shellSeparatorStyle(palette),
+        );
     }
 }
 
@@ -494,7 +498,11 @@ pub fn viewDiffPane(
     }
 
     if (loaded.document.files.len == 0) {
-        _ = surface.borrowTextAt(0, 0, "No parsed files.", palette.style(.muted));
+        _ = surface.borrowTextAt(
+            .{ .col = 0, .row = 0 },
+            "No parsed files.",
+            palette.style(.muted),
+        );
         return;
     }
 
@@ -874,7 +882,10 @@ fn drawKeyboardSideChoiceLine(surface: *chasen.Surface, row: u16, active: bool, 
     }
     const show_prompt = prompt_width + items_width <= region_width;
     const base_style = paneSearchStyle(active, palette);
-    surface.fill(.{ .col = 1, .row = row, .width = region_width, .height = 1 }, .{ .style = base_style });
+    surface.fillBorrowed(
+        .{ .col = 1, .row = row, .width = region_width, .height = 1 },
+        .{ .style = base_style },
+    );
 
     var col: u16 = 1;
     if (show_prompt) {
@@ -903,7 +914,7 @@ test "keyboard side chooser fixed row keeps complete actions across responsive l
     var full: chasen.testing.TestSurface = undefined;
     try full.init(64, 4);
     defer full.deinit();
-    _ = full.surface.borrowTextAt(1, 2, "body-sentinel", .{});
+    _ = full.surface.borrowTextAt(.{ .col = 1, .row = 2 }, "body-sentinel", .{});
     drawKeyboardSideChoiceLine(&full.surface, 1, true, palette);
     const full_snapshot = try full.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(full_snapshot);
@@ -916,7 +927,7 @@ test "keyboard side chooser fixed row keeps complete actions across responsive l
     var compact: chasen.testing.TestSurface = undefined;
     try compact.init(40, 4);
     defer compact.deinit();
-    _ = compact.surface.borrowTextAt(1, 2, "body-sentinel", .{});
+    _ = compact.surface.borrowTextAt(.{ .col = 1, .row = 2 }, "body-sentinel", .{});
     drawKeyboardSideChoiceLine(&compact.surface, 1, true, palette);
     const compact_snapshot = try compact.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(compact_snapshot);
@@ -949,14 +960,22 @@ pub fn drawPaneHeaderRule(surface: *chasen.Surface, active: bool, palette: theme
     if (size.width == 0 or size.height <= 1) return;
 
     for (0..size.width) |col| {
-        _ = surface.borrowTextAt(@intCast(col), 1, "─", paneHeaderRuleStyle(active, palette));
+        _ = surface.borrowTextAt(
+            .{ .col = @intCast(col), .row = 1 },
+            "─",
+            paneHeaderRuleStyle(active, palette),
+        );
     }
 }
 
 pub fn drawSearchMatchMarkerRow(surface: *chasen.Surface, palette: theme.Palette, visible_offset_opt: ?usize) void {
     const visible_offset = visible_offset_opt orelse return;
     if (visible_offset >= diff_render.visibleBodyRows(surface.size().height)) return;
-    _ = surface.borrowTextAt(0, @intCast(layout.diff_body_start_row + visible_offset), "»", .{ .bold = true, .reverse = true, .fg = palette.color(.prompt) });
+    _ = surface.borrowTextAt(
+        .{ .col = 0, .row = @intCast(layout.diff_body_start_row + visible_offset) },
+        "»",
+        .{ .bold = true, .reverse = true, .fg = palette.color(.prompt) },
+    );
 }
 
 pub fn diffContentSurface(surface: *chasen.Surface) chasen.Surface {
@@ -1041,7 +1060,12 @@ pub fn drawSidebarSummary(surface: *chasen.Surface, file_count: usize, hunk_coun
 
     const stats_col: u16 = 1;
     if (stats_col < size.width) {
-        _ = try surface.printAt(stats_col, 0, palette.style(.muted), "{d} files / {d} hunks", .{ file_count, hunk_count });
+        _ = try surface.printAt(
+            .{ .col = stats_col, .row = 0 },
+            palette.style(.muted),
+            "{d} files / {d} hunks",
+            .{ file_count, hunk_count },
+        );
     }
 }
 
@@ -1079,7 +1103,7 @@ test "sidebar summary omits Files label and empty state keeps repository root" {
 
     try drawSidebarSummary(&surface.surface, 0, 0, palette);
     try drawEmptySidebarRoot(&surface.surface, "/work/gitframe", palette);
-    try surface.expectCellText(1, 0, "0");
+    try surface.expectCellText(.{ .col = 1, .row = 0 }, "0");
 
     const snapshot = try surface.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(snapshot);
@@ -1088,7 +1112,10 @@ test "sidebar summary omits Files label and empty state keeps repository root" {
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "gitframe") != null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "+0 -0") == null);
 
-    const root_cell = surface.surface.readCell(1, layout.sidebar_header_rows) orelse
+    const root_cell = surface.surface.readCell(.{
+        .col = 1,
+        .row = layout.sidebar_header_rows,
+    }) orelse
         return error.ExpectedEmptyRepositoryRoot;
     try std.testing.expect(root_cell.style.fg.eql(palette.color(.accent)));
     try std.testing.expect(root_cell.style.bold);
@@ -1242,27 +1269,39 @@ pub fn drawSidebarRow(
     if (row_model.status) |status| {
         if (row_layout.badge_col) |badge_col| {
             if (width > badge_col) {
-                _ = surface.borrowTextAt(badge_col, row, status.badge(), statusStyle(row_model, status, palette, cursor_bg));
+                _ = surface.borrowTextAt(
+                    .{ .col = badge_col, .row = row },
+                    status.badge(),
+                    statusStyle(row_model, status, palette, cursor_bg),
+                );
             }
         }
     }
 
     if (row_layout.mode_col) |mode_col| {
         if (width > mode_col) {
-            _ = surface.borrowTextAt(mode_col, row, "m", modeBadgeStyle(palette, cursor_bg));
+            _ = surface.borrowTextAt(
+                .{ .col = mode_col, .row = row },
+                "m",
+                modeBadgeStyle(palette, cursor_bg),
+            );
         }
     }
 
     if (row_layout.reviewed_col) |reviewed_col| {
         if (width > reviewed_col) {
-            _ = surface.borrowTextAt(reviewed_col, row, "✓", reviewedStyle(palette, cursor_bg));
+            _ = surface.borrowTextAt(
+                .{ .col = reviewed_col, .row = row },
+                "✓",
+                reviewedStyle(palette, cursor_bg),
+            );
         }
     }
 }
 
 fn fillSidebarCursorRow(surface: *chasen.Surface, row: u16, style: chasen.TextStyle) void {
     for (0..surface.size().width) |col| {
-        _ = surface.borrowTextAt(@intCast(col), row, " ", style);
+        _ = surface.borrowTextAt(.{ .col = @intCast(col), .row = row }, " ", style);
     }
 }
 

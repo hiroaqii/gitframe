@@ -678,7 +678,7 @@ test "presentation rendering keeps the header and starts scrolled card source an
                 .{ .col = 0, .width = surface.size().width },
                 .{ .bg = card_background },
             );
-            _ = surface.borrowTextAt(0, row, "CARD", .{ .bg = card_background });
+            _ = surface.borrowTextAt(.{ .col = 0, .row = row }, "CARD", .{ .bg = card_background });
         }
     };
     var painter_context: u8 = 0;
@@ -698,11 +698,14 @@ test "presentation rendering keeps the header and starts scrolled card source an
     const scrolled_snapshot = try scrolled.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(scrolled_snapshot);
     try std.testing.expect(std.mem.indexOf(u8, scrolled_snapshot[0..80], "src/card.zig") != null);
-    try scrolled.expectCellText(0, body_start_row, "C");
-    try scrolled.expectCellText(cursor_gutter_width - 1, body_start_row, "┃");
-    try std.testing.expect(scrolled.surface.readCell(1, body_start_row).?.style.bg.eql(Painter.card_background));
-    try scrolled.expectCellText(0, body_start_row + 1, " ");
-    try scrolled.expectCellText(1, body_start_row + 1, "┃");
+    try scrolled.expectCellText(.{ .col = 0, .row = body_start_row }, "C");
+    try scrolled.expectCellText(.{ .col = cursor_gutter_width - 1, .row = body_start_row }, "┃");
+    try std.testing.expect(scrolled.surface.readCell(.{
+        .col = 1,
+        .row = body_start_row,
+    }).?.style.bg.eql(Painter.card_background));
+    try scrolled.expectCellText(.{ .col = 0, .row = body_start_row + 1 }, " ");
+    try scrolled.expectCellText(.{ .col = 1, .row = body_start_row + 1 }, "┃");
     try std.testing.expect(std.mem.indexOf(u8, scrolled_snapshot[81 * 5 .. 81 * 5 + 80], "source-one") != null);
 
     var tail: chasen.testing.TestSurface = undefined;
@@ -718,7 +721,7 @@ test "presentation rendering keeps the header and starts scrolled card source an
     defer std.testing.allocator.free(tail_snapshot);
     try std.testing.expect(std.mem.indexOf(u8, tail_snapshot[0..80], "src/card.zig") != null);
     try std.testing.expect(std.mem.indexOf(u8, tail_snapshot[81 * 3 .. 81 * 3 + 80], "source-tail") != null);
-    try tail.expectCellText(0, body_start_row + 1, " ");
+    try tail.expectCellText(.{ .col = 0, .row = body_start_row + 1 }, " ");
 }
 
 test "side-by-side presentation renderer confines cards to aligned pane surfaces" {
@@ -759,8 +762,8 @@ test "side-by-side presentation renderer confines cards to aligned pane surfaces
             self.calls[self.count] = .{ .token = token, .local_row = local_row, .width = surface.size().width };
             self.count += 1;
             const marker = if (token == 1) "L" else "R";
-            _ = surface.borrowTextAt(0, row, marker, .{});
-            _ = surface.borrowTextAt(surface.size().width - 1, row, marker, .{});
+            _ = surface.borrowTextAt(.{ .col = 0, .row = row }, marker, .{});
+            _ = surface.borrowTextAt(.{ .col = surface.size().width - 1, .row = row }, marker, .{});
         }
     };
     var painter_context: Painter = .{};
@@ -787,18 +790,45 @@ test "side-by-side presentation renderer confines cards to aligned pane surfaces
     const card_row = body_start_row + 1;
     const padding_row = body_start_row + 2;
     const spacer_row = body_start_row + 3;
-    try rendered.expectCellText(1, card_row, "┃");
-    try rendered.expectCellText(1, padding_row, "┃");
-    try rendered.expectCellText(1, spacer_row, "┃");
-    try rendered.expectCellText(cursor_gutter_width + geometry.old.col, card_row, "L");
-    try rendered.expectCellText(cursor_gutter_width + geometry.separator_col - 1, card_row, "L");
-    try rendered.expectCellText(cursor_gutter_width + geometry.separator_col, card_row, "┃");
-    try rendered.expectCellText(cursor_gutter_width + geometry.new.col, card_row, "R");
-    try rendered.expectCellText(81, card_row, "R");
-    try rendered.expectCellText(cursor_gutter_width + geometry.new.col, padding_row, " ");
-    try rendered.expectCellText(cursor_gutter_width + geometry.separator_col, padding_row, "┃");
-    try rendered.expectCellText(cursor_gutter_width + geometry.separator_col, spacer_row, "┃");
-    try rendered.expectCellText(cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side), body_start_row + 4, "s");
+    try rendered.expectCellText(.{ .col = 1, .row = card_row }, "┃");
+    try rendered.expectCellText(.{ .col = 1, .row = padding_row }, "┃");
+    try rendered.expectCellText(.{ .col = 1, .row = spacer_row }, "┃");
+    try rendered.expectCellText(
+        .{ .col = cursor_gutter_width + geometry.old.col, .row = card_row },
+        "L",
+    );
+    try rendered.expectCellText(
+        .{ .col = cursor_gutter_width + geometry.separator_col - 1, .row = card_row },
+        "L",
+    );
+    try rendered.expectCellText(
+        .{ .col = cursor_gutter_width + geometry.separator_col, .row = card_row },
+        "┃",
+    );
+    try rendered.expectCellText(
+        .{ .col = cursor_gutter_width + geometry.new.col, .row = card_row },
+        "R",
+    );
+    try rendered.expectCellText(.{ .col = 81, .row = card_row }, "R");
+    try rendered.expectCellText(
+        .{ .col = cursor_gutter_width + geometry.new.col, .row = padding_row },
+        " ",
+    );
+    try rendered.expectCellText(
+        .{ .col = cursor_gutter_width + geometry.separator_col, .row = padding_row },
+        "┃",
+    );
+    try rendered.expectCellText(
+        .{ .col = cursor_gutter_width + geometry.separator_col, .row = spacer_row },
+        "┃",
+    );
+    try rendered.expectCellText(
+        .{
+            .col = cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side),
+            .row = body_start_row + 4,
+        },
+        "s",
+    );
 
     const one_sided_inputs = [_]InlineBlockInput{
         .{ .after_source_offset = 0, .height = 2, .kind = .{ .card = 1 }, .placement = .old },
@@ -828,26 +858,71 @@ test "side-by-side presentation renderer confines cards to aligned pane surfaces
     try std.testing.expectEqual(Call{ .token = 2, .local_row = 1, .width = geometry.new.width }, one_sided_painter_context.calls[3]);
 
     for (body_start_row + 1..body_start_row + 3) |row| {
-        try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.old.col, @intCast(row), "L");
-        try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.separator_col - 1, @intCast(row), "L");
-        try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.separator_col, @intCast(row), "│");
+        try one_sided_rendered.expectCellText(
+            .{ .col = cursor_gutter_width + geometry.old.col, .row = @intCast(row) },
+            "L",
+        );
+        try one_sided_rendered.expectCellText(
+            .{ .col = cursor_gutter_width + geometry.separator_col - 1, .row = @intCast(row) },
+            "L",
+        );
+        try one_sided_rendered.expectCellText(
+            .{ .col = cursor_gutter_width + geometry.separator_col, .row = @intCast(row) },
+            "│",
+        );
         for (0..geometry.new.width) |col| {
-            try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.new.col + @as(u16, @intCast(col)), @intCast(row), " ");
+            try one_sided_rendered.expectCellText(
+                .{
+                    .col = cursor_gutter_width + geometry.new.col + @as(u16, @intCast(col)),
+                    .row = @intCast(row),
+                },
+                " ",
+            );
         }
     }
-    try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.separator_col, body_start_row + 3, " ");
-    try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side), body_start_row + 4, "s");
+    try one_sided_rendered.expectCellText(
+        .{ .col = cursor_gutter_width + geometry.separator_col, .row = body_start_row + 3 },
+        " ",
+    );
+    try one_sided_rendered.expectCellText(
+        .{
+            .col = cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side),
+            .row = body_start_row + 4,
+        },
+        "s",
+    );
 
     for (body_start_row + 5..body_start_row + 7) |row| {
         for (0..geometry.old.width) |col| {
-            try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.old.col + @as(u16, @intCast(col)), @intCast(row), " ");
+            try one_sided_rendered.expectCellText(
+                .{
+                    .col = cursor_gutter_width + geometry.old.col + @as(u16, @intCast(col)),
+                    .row = @intCast(row),
+                },
+                " ",
+            );
         }
-        try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.separator_col, @intCast(row), "│");
-        try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.new.col, @intCast(row), "R");
-        try one_sided_rendered.expectCellText(81, @intCast(row), "R");
+        try one_sided_rendered.expectCellText(
+            .{ .col = cursor_gutter_width + geometry.separator_col, .row = @intCast(row) },
+            "│",
+        );
+        try one_sided_rendered.expectCellText(
+            .{ .col = cursor_gutter_width + geometry.new.col, .row = @intCast(row) },
+            "R",
+        );
+        try one_sided_rendered.expectCellText(.{ .col = 81, .row = @intCast(row) }, "R");
     }
-    try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.separator_col, body_start_row + 7, " ");
-    try one_sided_rendered.expectCellText(cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side), body_start_row + 8, "a");
+    try one_sided_rendered.expectCellText(
+        .{ .col = cursor_gutter_width + geometry.separator_col, .row = body_start_row + 7 },
+        " ",
+    );
+    try one_sided_rendered.expectCellText(
+        .{
+            .col = cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side),
+            .row = body_start_row + 8,
+        },
+        "a",
+    );
 }
 
 test "hunk stage presentation resolves uniform and exact per-hunk states" {
@@ -1174,7 +1249,11 @@ pub fn renderFile(surface: *chasen.Surface, file: diff_parser.FileDiff, options:
                     try draw.copyClippedTextAt(&body_surface, 0, row, line, presentation.compose(styles.metadata, styles));
                 },
                 .binary_marker => {
-                    _ = body_surface.borrowTextAt(0, row, "Binary file", presentation.compose(styles.warning, styles));
+                    _ = body_surface.borrowTextAt(
+                        .{ .col = 0, .row = row },
+                        "Binary file",
+                        presentation.compose(styles.warning, styles),
+                    );
                 },
                 .hunk_header => |hunk| {
                     const current_stage = if (current_hunk_highlighted) options.hunk_stages.stateForHunk(hunk.hunk_index) else null;
@@ -1298,7 +1377,11 @@ fn renderFileWithPresentation(
                 drawCursorMarker(surface, screen_row, presentation_offset, options.cursor_offset, row_presentation, styles);
                 switch (body_row) {
                     .metadata => |line| try draw.copyClippedTextAt(body_surface, 0, screen_row, line, row_presentation.compose(styles.metadata, styles)),
-                    .binary_marker => _ = body_surface.borrowTextAt(0, screen_row, "Binary file", row_presentation.compose(styles.warning, styles)),
+                    .binary_marker => _ = body_surface.borrowTextAt(
+                        .{ .col = 0, .row = screen_row },
+                        "Binary file",
+                        row_presentation.compose(styles.warning, styles),
+                    ),
                     .hunk_header => |hunk| {
                         const current_stage = if (current_hunk_highlighted) options.hunk_stages.stateForHunk(hunk.hunk_index) else null;
                         if (current_stage != null and !hunk.folded) drawHunkGuide(surface, screen_row, guideGlyph(guide_index, hunk.hunk_index, source_offset), current_stage.?, row_presentation, styles);
@@ -1379,10 +1462,10 @@ fn paintPresentationHunkGuideAt(
     stage: HunkStageState,
     styles: RenderStyles,
 ) void {
-    const existing = surface.readCell(col, row) orelse return;
+    const existing = surface.readCell(.{ .col = col, .row = row }) orelse return;
     var style = hunkGuideStyle(stage, styles);
     style.bg = existing.style.bg;
-    _ = surface.borrowTextAt(col, row, "┃", style);
+    _ = surface.borrowTextAt(.{ .col = col, .row = row }, "┃", style);
 }
 
 pub fn renderGeneratedAddedFile(surface: *chasen.Surface, path: []const u8, source: *const repository_source.Document, options: RenderOptions) !void {
@@ -1565,9 +1648,9 @@ fn applyHeaderRegionStyle(surface: *chasen.Surface, region: HeaderRegion, style:
     var col = region.col;
     const end = @min(surface.size().width, region.col + region.width);
     while (col < end) : (col += 1) {
-        var cell = surface.readCell(col, 0) orelse continue;
+        var cell = surface.readCell(.{ .col = col, .row = 0 }) orelse continue;
         cell.style.bg = style.bg;
-        surface.writeCell(col, 0, cell);
+        surface.writeCellBorrowed(.{ .col = col, .row = 0 }, cell);
     }
 }
 
@@ -1582,7 +1665,11 @@ fn drawHunkHeader(surface: *chasen.Surface, row: u16, header: []const u8, style:
             .height = 1,
         });
         try draw.copyClippedTextAt(&old_column, 0, 0, header, row_style);
-        _ = surface.borrowTextAt(geometry.separator_col, row, "│", presentation.compose(styles.metadata, styles));
+        _ = surface.borrowTextAt(
+            .{ .col = geometry.separator_col, .row = row },
+            "│",
+            presentation.compose(styles.metadata, styles),
+        );
         return;
     }
 
@@ -1660,7 +1747,11 @@ const RowPresentation = struct {
 
 fn drawCursorMarker(surface: *chasen.Surface, row: u16, body_offset: usize, cursor_offset: ?usize, presentation: RowPresentation, styles: RenderStyles) void {
     if (cursor_offset == null or cursor_offset.? != body_offset) return;
-    _ = surface.borrowTextAt(0, row, "▌", presentation.compose(styles.cursor, styles));
+    _ = surface.borrowTextAt(
+        .{ .col = 0, .row = row },
+        "▌",
+        presentation.compose(styles.cursor, styles),
+    );
 }
 
 const HunkGuidePosition = enum {
@@ -1703,13 +1794,21 @@ fn hunkGuideStyle(stage: HunkStageState, styles: RenderStyles) chasen.TextStyle 
 
 fn drawHunkGuide(surface: *chasen.Surface, row: u16, glyph: []const u8, stage: HunkStageState, presentation: RowPresentation, styles: RenderStyles) void {
     if (surface.size().width < 2) return;
-    _ = surface.borrowTextAt(1, row, glyph, presentation.compose(hunkGuideStyle(stage, styles), styles));
+    _ = surface.borrowTextAt(
+        .{ .col = 1, .row = row },
+        glyph,
+        presentation.compose(hunkGuideStyle(stage, styles), styles),
+    );
 }
 
 fn drawSideBySideHunkGuide(surface: *chasen.Surface, row: u16, glyph: []const u8, stage: HunkStageState, presentation: RowPresentation, styles: RenderStyles) void {
     if (surface.size().width == 0) return;
     const geometry = sideBySideGeometry(surface.size().width);
-    _ = surface.borrowTextAt(geometry.separator_col, row, glyph, presentation.compose(hunkGuideStyle(stage, styles), styles));
+    _ = surface.borrowTextAt(
+        .{ .col = geometry.separator_col, .row = row },
+        glyph,
+        presentation.compose(hunkGuideStyle(stage, styles), styles),
+    );
 }
 
 const UnifiedSyntaxContext = struct {
@@ -1870,11 +1969,36 @@ fn drawUnifiedLine(surface: *chasen.Surface, row: u16, line: diff_parser.DiffLin
     drawGutterLeadInBackground(surface, row, layout, selectedStyle(presentation.compose(gutterLeadInStyle(line.kind, styles), styles), whole_line, styles));
 
     if (line_numbers) {
-        fillRowRegion(surface, row, .{ .col = 0, .width = layout.prefix_col }, selectedStyle(presentation.compose(lineNumberStyle(line.kind, styles), styles), whole_line, styles));
-        if (!window.continuation()) _ = try surface.copyTextAt(0, row, try lineNumberText(surface, line.old_line), selectedStyle(presentation.lineNumber(lineNumberStyle(line.kind, styles), line.old_line != null, styles), whole_line, styles));
-        if (!window.continuation()) _ = try surface.copyTextAt(5, row, try lineNumberText(surface, line.new_line), selectedStyle(presentation.lineNumber(lineNumberStyle(line.kind, styles), line.new_line != null, styles), whole_line, styles));
+        const number_style = lineNumberStyle(line.kind, styles);
+        fillRowRegion(surface, row, .{ .col = 0, .width = layout.prefix_col }, selectedStyle(presentation.compose(number_style, styles), whole_line, styles));
+        if (!window.continuation()) {
+            _ = try surface.textAt(
+                .{ .col = 0, .row = row },
+                try lineNumberText(surface, line.old_line),
+                selectedStyle(
+                    presentation.lineNumber(number_style, line.old_line != null, styles),
+                    whole_line,
+                    styles,
+                ),
+            );
+            _ = try surface.textAt(
+                .{ .col = 5, .row = row },
+                try lineNumberText(surface, line.new_line),
+                selectedStyle(
+                    presentation.lineNumber(number_style, line.new_line != null, styles),
+                    whole_line,
+                    styles,
+                ),
+            );
+        }
     }
-    if (!window.continuation()) _ = surface.borrowTextAt(layout.prefix_col, row, prefix, marker_style);
+    if (!window.continuation()) {
+        _ = surface.borrowTextAt(
+            .{ .col = layout.prefix_col, .row = row },
+            prefix,
+            marker_style,
+        );
+    }
     copyStyledScrolledTextAt(surface, layout.text_col, row, projection, window, text_style, syntax_spans, styles);
     if (selection) |selected| if (selected.mode == .character) applyCharacterSelection(surface, layout.text_col, row, projection, window, selected, styles.selection.bg);
 }
@@ -1968,12 +2092,16 @@ fn fillRowRegion(surface: *chasen.Surface, row: u16, region: SideBySideRegion, s
     var col = region.col;
     const end = @min(surface.size().width, region.col + region.width);
     while (col < end) : (col += 1) {
-        _ = surface.borrowTextAt(col, row, " ", style);
+        _ = surface.borrowTextAt(.{ .col = col, .row = row }, " ", style);
     }
 }
 
 fn drawSideBySideGutter(surface: *chasen.Surface, row: u16, geometry: SideBySideGeometry, presentation: RowPresentation, styles: RenderStyles) void {
-    _ = surface.borrowTextAt(geometry.separator_col, row, "│", presentation.compose(styles.metadata, styles));
+    _ = surface.borrowTextAt(
+        .{ .col = geometry.separator_col, .row = row },
+        "│",
+        presentation.compose(styles.metadata, styles),
+    );
 }
 
 const SideBySideColumns = struct {
@@ -2037,11 +2165,32 @@ fn drawSideBySideOld(surface: *chasen.Surface, row: u16, line: diff_parser.DiffL
     const layout = lineLayout(line_numbers, .side_by_side);
     drawGutterLeadInBackground(surface, row, layout, selectedStyle(presentation.compose(gutterLeadInStyle(line.kind, styles), styles), selected, styles));
     if (line_numbers) {
-        fillRowRegion(surface, row, .{ .col = 0, .width = layout.prefix_col }, selectedStyle(presentation.compose(lineNumberStyle(line.kind, styles), styles), selected, styles));
-        if (!window.continuation()) _ = try surface.copyTextAt(0, row, try lineNumberText(surface, line.old_line), selectedStyle(presentation.lineNumber(lineNumberStyle(line.kind, styles), line.old_line != null, styles), selected, styles));
+        const number_style = lineNumberStyle(line.kind, styles);
+        fillRowRegion(surface, row, .{ .col = 0, .width = layout.prefix_col }, selectedStyle(presentation.compose(number_style, styles), selected, styles));
+        if (!window.continuation()) {
+            _ = try surface.textAt(
+                .{ .col = 0, .row = row },
+                try lineNumberText(surface, line.old_line),
+                selectedStyle(
+                    presentation.lineNumber(number_style, line.old_line != null, styles),
+                    selected,
+                    styles,
+                ),
+            );
+        }
     }
     const prefix = presentation.prefix(line.kind, hunk_side_has_visible_syntax);
-    if (!window.continuation()) _ = surface.borrowTextAt(layout.prefix_col, row, prefix, selectedStyle(presentation.compose(markerStyleForLine(line.kind, styles), styles), selected, styles));
+    if (!window.continuation()) {
+        _ = surface.borrowTextAt(
+            .{ .col = layout.prefix_col, .row = row },
+            prefix,
+            selectedStyle(
+                presentation.compose(markerStyleForLine(line.kind, styles), styles),
+                selected,
+                styles,
+            ),
+        );
+    }
     copyStyledScrolledTextAt(surface, layout.text_col, row, projection, window, selectedStyle(presentation.compose(bodyTextStyleForLine(line.kind, styles, hunk_side_has_visible_syntax), styles), selected, styles), syntax_spans, styles);
     if (selection) |range| if (range.mode == .character) applyCharacterSelection(surface, layout.text_col, row, projection, window, range, styles.selection.bg);
 }
@@ -2051,11 +2200,32 @@ fn drawSideBySideNew(surface: *chasen.Surface, row: u16, line: diff_parser.DiffL
     const layout = lineLayout(line_numbers, .side_by_side);
     drawGutterLeadInBackground(surface, row, layout, selectedStyle(presentation.compose(gutterLeadInStyle(line.kind, styles), styles), selected, styles));
     if (line_numbers) {
-        fillRowRegion(surface, row, .{ .col = 0, .width = layout.prefix_col }, selectedStyle(presentation.compose(lineNumberStyle(line.kind, styles), styles), selected, styles));
-        if (!window.continuation()) _ = try surface.copyTextAt(0, row, try lineNumberText(surface, line.new_line), selectedStyle(presentation.lineNumber(lineNumberStyle(line.kind, styles), line.new_line != null, styles), selected, styles));
+        const number_style = lineNumberStyle(line.kind, styles);
+        fillRowRegion(surface, row, .{ .col = 0, .width = layout.prefix_col }, selectedStyle(presentation.compose(number_style, styles), selected, styles));
+        if (!window.continuation()) {
+            _ = try surface.textAt(
+                .{ .col = 0, .row = row },
+                try lineNumberText(surface, line.new_line),
+                selectedStyle(
+                    presentation.lineNumber(number_style, line.new_line != null, styles),
+                    selected,
+                    styles,
+                ),
+            );
+        }
     }
     const prefix = presentation.prefix(line.kind, hunk_side_has_visible_syntax);
-    if (!window.continuation()) _ = surface.borrowTextAt(layout.prefix_col, row, prefix, selectedStyle(presentation.compose(markerStyleForLine(line.kind, styles), styles), selected, styles));
+    if (!window.continuation()) {
+        _ = surface.borrowTextAt(
+            .{ .col = layout.prefix_col, .row = row },
+            prefix,
+            selectedStyle(
+                presentation.compose(markerStyleForLine(line.kind, styles), styles),
+                selected,
+                styles,
+            ),
+        );
+    }
     copyStyledScrolledTextAt(surface, layout.text_col, row, projection, window, selectedStyle(presentation.compose(bodyTextStyleForLine(line.kind, styles, hunk_side_has_visible_syntax), styles), selected, styles), syntax_spans, styles);
     if (selection) |range| if (range.mode == .character) applyCharacterSelection(surface, layout.text_col, row, projection, window, range, styles.selection.bg);
 }
@@ -2093,7 +2263,7 @@ fn drawGutterLeadInBackground(surface: *chasen.Surface, row: u16, layout: LineLa
     const end_col = @min(layout.text_col, surface.size().width);
     var col: u16 = 0;
     while (col < end_col) : (col += 1) {
-        _ = surface.borrowTextAt(col, row, " ", style);
+        _ = surface.borrowTextAt(.{ .col = col, .row = row }, " ", style);
     }
 }
 
@@ -2119,9 +2289,17 @@ fn copyStyledScrolledTextAt(surface: *chasen.Surface, col: u16, row: u16, projec
 fn drawVisibleSegment(surface: *chasen.Surface, col: u16, row: u16, segment: text_projection.VisibleSegment, style: chasen.TextStyle) void {
     const segment_col: u16 = @intCast(@as(usize, col) + segment.viewport_cells.start);
     switch (segment.materialization) {
-        .source => |bytes| _ = surface.borrowTextAt(segment_col, row, bytes, style),
+        .source => |bytes| _ = surface.borrowTextAt(
+            .{ .col = segment_col, .row = row },
+            bytes,
+            style,
+        ),
         .spaces => |count| for (0..count) |offset| {
-            _ = surface.borrowTextAt(@intCast(@as(usize, segment_col) + offset), row, " ", style);
+            _ = surface.borrowTextAt(
+                .{ .col = @intCast(@as(usize, segment_col) + offset), .row = row },
+                " ",
+                style,
+            );
         },
     }
 }
@@ -2137,9 +2315,9 @@ fn restyleVisibleSegment(surface: *chasen.Surface, col: u16, row: u16, segment: 
 }
 
 fn restyleCell(surface: *chasen.Surface, col: u16, row: u16, style: chasen.TextStyle) void {
-    var cell = surface.readCell(col, row) orelse return;
+    var cell = surface.readCell(.{ .col = col, .row = row }) orelse return;
     cell.style = style;
-    surface.writeCell(col, row, cell);
+    surface.writeCellBorrowed(.{ .col = col, .row = row }, cell);
 }
 
 fn applyCharacterSelection(
@@ -2168,9 +2346,9 @@ fn applyCharacterSelection(
 }
 
 fn setCellBackground(surface: *chasen.Surface, col: u16, row: u16, background: chasen.Color) void {
-    var cell = surface.readCell(col, row) orelse return;
+    var cell = surface.readCell(.{ .col = col, .row = row }) orelse return;
     cell.style.bg = background;
-    surface.writeCell(col, row, cell);
+    surface.writeCellBorrowed(.{ .col = col, .row = row }, cell);
 }
 
 fn syntaxStyle(base: chasen.TextStyle, role: syntax_token.TokenRole, styles: RenderStyles) chasen.TextStyle {
@@ -2356,14 +2534,17 @@ test "display mode header renders a readable configurable toggle hint" {
     );
     const mode = layout.mode orelse return error.ExpectedModeHeader;
     const hint = layout.mode_toggle_hint orelse return error.ExpectedModeToggleHint;
-    try surface.expectCellText(mode.col, 0, "u");
-    try surface.expectCellText(hint.col + 2, 0, "(");
-    try surface.expectCellText(hint.col + 3, 0, "z");
+    try surface.expectCellText(.{ .col = mode.col, .row = 0 }, "u");
+    try surface.expectCellText(.{ .col = hint.col + 2, .row = 0 }, "(");
+    try surface.expectCellText(.{ .col = hint.col + 3, .row = 0 }, "z");
     const snapshot = try surface.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "unified  (z: toggle)") != null);
-    try std.testing.expect(!surface.surface.readCell(mode.col, 0).?.style.dim);
-    try std.testing.expect(!surface.surface.readCell(hint.col + 2, 0).?.style.dim);
+    try std.testing.expect(!surface.surface.readCell(.{ .col = mode.col, .row = 0 }).?.style.dim);
+    try std.testing.expect(!surface.surface.readCell(.{
+        .col = hint.col + 2,
+        .row = 0,
+    }).?.style.dim);
     try std.testing.expect(layout.path_target.?.col + layout.path_target.?.width <= hint.col);
 }
 
@@ -2439,8 +2620,14 @@ fn expectFocusStableHeaderStyleMatrix(
         .{ .col = layout.mode.?.col, .role = .diff_metadata, .bold = false },
     };
     for (points) |point| {
-        const active_cell = active.readCell(point.col, 0) orelse return error.ExpectedActiveHeaderCell;
-        const inactive_cell = inactive.readCell(point.col, 0) orelse return error.ExpectedInactiveHeaderCell;
+        const active_cell = active.readCell(.{
+            .col = point.col,
+            .row = 0,
+        }) orelse return error.ExpectedActiveHeaderCell;
+        const inactive_cell = inactive.readCell(.{
+            .col = point.col,
+            .row = 0,
+        }) orelse return error.ExpectedInactiveHeaderCell;
         try std.testing.expect(active_cell.style.fg.eql(palette.color(point.role)));
         try std.testing.expect(inactive_cell.style.fg.eql(palette.color(point.role)));
         try std.testing.expectEqual(point.bold, active_cell.style.bold);
@@ -2453,7 +2640,7 @@ fn expectFocusStableHeaderStyleMatrix(
 fn expectBgRange(surface: *chasen.Surface, row: u16, start_col: u16, end_col: u16, bg: chasen.Color) !void {
     var col = start_col;
     while (col < end_col) : (col += 1) {
-        const cell = surface.readCell(col, row) orelse return error.MissingCell;
+        const cell = surface.readCell(.{ .col = col, .row = row }) orelse return error.MissingCell;
         try std.testing.expect(cell.style.bg.eql(bg));
     }
 }
@@ -2471,7 +2658,11 @@ const admissionSentinelStyle: chasen.TextStyle = .{
 
 fn fillAdmissionSentinelRow(surface: *chasen.Surface, row: u16) void {
     for (0..surface.size().width) |col| {
-        _ = surface.borrowTextAt(@intCast(col), row, "x", admissionSentinelStyle);
+        _ = surface.borrowTextAt(
+            .{ .col = @intCast(col), .row = row },
+            "x",
+            admissionSentinelStyle,
+        );
     }
 }
 
@@ -2481,7 +2672,10 @@ fn expectAdmissionSentinelRow(surface: *chasen.Surface, row: u16) !void {
         .style = admissionSentinelStyle,
     };
     for (0..surface.size().width) |col| {
-        const actual = surface.readCell(@intCast(col), row) orelse return error.MissingAdmissionSentinelCell;
+        const actual = surface.readCell(.{
+            .col = @intCast(col),
+            .row = row,
+        }) orelse return error.MissingAdmissionSentinelCell;
         try std.testing.expect(actual.eql(expected));
     }
 }
@@ -2593,21 +2787,48 @@ test "full-row diff background fills unified rows without leaking into chrome" {
     try expectBgRange(&ts.surface, added_row, cursor_gutter_width, number_region_end, palette.color(.diff_added_line_number_bg));
     try expectBgRange(&ts.surface, removed_row, number_region_end, 40, removed_bg);
     try expectBgRange(&ts.surface, added_row, number_region_end, 40, added_bg);
-    try std.testing.expect(!ts.surface.readCell(1, removed_row).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!ts.surface.readCell(39, 3).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!ts.surface.readCell(39, 3).?.style.bg.eql(added_bg));
-    try std.testing.expect(!ts.surface.readCell(39, 4).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!ts.surface.readCell(39, 4).?.style.bg.eql(added_bg));
-    try std.testing.expect(!ts.surface.readCell(39, 7).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!ts.surface.readCell(39, 7).?.style.bg.eql(added_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 1,
+        .row = removed_row,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 39,
+        .row = 3,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!ts.surface.readCell(.{ .col = 39, .row = 3 }).?.style.bg.eql(added_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 39,
+        .row = 4,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!ts.surface.readCell(.{ .col = 39, .row = 4 }).?.style.bg.eql(added_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 39,
+        .row = 7,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!ts.surface.readCell(.{ .col = 39, .row = 7 }).?.style.bg.eql(added_bg));
 
     const text_col = cursor_gutter_width + lineTextStart(true, .unified);
-    try ts.expectCellText(text_col, removed_row, "c");
-    try std.testing.expect(ts.surface.readCell(text_col, removed_row).?.style.fg.eql(palette.color(.syntax_keyword)));
-    try std.testing.expect(ts.surface.readCell(cursor_gutter_width + 1, removed_row).?.style.fg.eql(palette.color(.foreground)));
-    try ts.expectCellText(cursor_gutter_width + lineLayout(true, .unified).prefix_col, removed_row, " ");
-    try ts.expectCellText(cursor_gutter_width + lineLayout(true, .unified).prefix_col, added_row, "+");
-    try std.testing.expect(ts.surface.readCell(1, removed_row).?.style.fg.eql(palette.color(.staged)));
+    try ts.expectCellText(.{ .col = text_col, .row = removed_row }, "c");
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = text_col,
+        .row = removed_row,
+    }).?.style.fg.eql(palette.color(.syntax_keyword)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = cursor_gutter_width + 1,
+        .row = removed_row,
+    }).?.style.fg.eql(palette.color(.foreground)));
+    try ts.expectCellText(
+        .{ .col = cursor_gutter_width + lineLayout(true, .unified).prefix_col, .row = removed_row },
+        " ",
+    );
+    try ts.expectCellText(
+        .{ .col = cursor_gutter_width + lineLayout(true, .unified).prefix_col, .row = added_row },
+        "+",
+    );
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 1,
+        .row = removed_row,
+    }).?.style.fg.eql(palette.color(.staged)));
 }
 
 test "full-row diff background clips paired single and missing side rows" {
@@ -2650,18 +2871,54 @@ test "full-row diff background clips paired single and missing side rows" {
     const removed_bg = palette.color(.diff_removed_bg);
     const added_bg = palette.color(.diff_added_bg);
 
-    try std.testing.expect(!ts.surface.readCell(old_last, 4).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!ts.surface.readCell(new_last, 4).?.style.bg.eql(added_bg));
-    try std.testing.expect(ts.surface.readCell(old_last, 5).?.style.bg.eql(removed_bg));
-    try std.testing.expect(ts.surface.readCell(new_last, 5).?.style.bg.eql(added_bg));
-    try std.testing.expect(!ts.surface.readCell(separator, 5).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!ts.surface.readCell(separator, 5).?.style.bg.eql(added_bg));
-    try std.testing.expect(ts.surface.readCell(old_last, 6).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!ts.surface.readCell(new_last, 6).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!ts.surface.readCell(new_last, 6).?.style.bg.eql(added_bg));
-    try std.testing.expect(!ts.surface.readCell(old_last, 8).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!ts.surface.readCell(old_last, 8).?.style.bg.eql(added_bg));
-    try std.testing.expect(ts.surface.readCell(new_last, 8).?.style.bg.eql(added_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = old_last,
+        .row = 4,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = new_last,
+        .row = 4,
+    }).?.style.bg.eql(added_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = old_last,
+        .row = 5,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = new_last,
+        .row = 5,
+    }).?.style.bg.eql(added_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = separator,
+        .row = 5,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = separator,
+        .row = 5,
+    }).?.style.bg.eql(added_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = old_last,
+        .row = 6,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = new_last,
+        .row = 6,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = new_last,
+        .row = 6,
+    }).?.style.bg.eql(added_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = old_last,
+        .row = 8,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = old_last,
+        .row = 8,
+    }).?.style.bg.eql(added_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = new_last,
+        .row = 8,
+    }).?.style.bg.eql(added_bg));
 }
 
 test "full-row diff background follows folded hunk visibility" {
@@ -2697,9 +2954,15 @@ test "full-row diff background follows folded hunk visibility" {
         .folded_hunks = &.{true},
         .palette = palette,
     });
-    try folded.expectCellText(cursor_gutter_width, body_start_row, "▸");
-    try std.testing.expect(!folded.surface.readCell(old_last, body_start_row).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!folded.surface.readCell(99, body_start_row).?.style.bg.eql(added_bg));
+    try folded.expectCellText(.{ .col = cursor_gutter_width, .row = body_start_row }, "▸");
+    try std.testing.expect(!folded.surface.readCell(.{
+        .col = old_last,
+        .row = body_start_row,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!folded.surface.readCell(.{
+        .col = 99,
+        .row = body_start_row,
+    }).?.style.bg.eql(added_bg));
 
     var unfolded: chasen.testing.TestSurface = undefined;
     try unfolded.init(100, 5);
@@ -2709,11 +2972,23 @@ test "full-row diff background follows folded hunk visibility" {
         .folded_hunks = &.{false},
         .palette = palette,
     });
-    try unfolded.expectCellText(cursor_gutter_width, body_start_row, "▾");
-    try std.testing.expect(unfolded.surface.readCell(old_last, body_start_row + 1).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!unfolded.surface.readCell(separator, body_start_row + 1).?.style.bg.eql(removed_bg));
-    try std.testing.expect(!unfolded.surface.readCell(separator, body_start_row + 1).?.style.bg.eql(added_bg));
-    try std.testing.expect(unfolded.surface.readCell(99, body_start_row + 1).?.style.bg.eql(added_bg));
+    try unfolded.expectCellText(.{ .col = cursor_gutter_width, .row = body_start_row }, "▾");
+    try std.testing.expect(unfolded.surface.readCell(.{
+        .col = old_last,
+        .row = body_start_row + 1,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!unfolded.surface.readCell(.{
+        .col = separator,
+        .row = body_start_row + 1,
+    }).?.style.bg.eql(removed_bg));
+    try std.testing.expect(!unfolded.surface.readCell(.{
+        .col = separator,
+        .row = body_start_row + 1,
+    }).?.style.bg.eql(added_bg));
+    try std.testing.expect(unfolded.surface.readCell(.{
+        .col = 99,
+        .row = body_start_row + 1,
+    }).?.style.bg.eql(added_bg));
 }
 
 test "full-row diff background preserves cursor and selection precedence" {
@@ -2759,12 +3034,30 @@ test "full-row diff background preserves cursor and selection precedence" {
     const text_col = cursor_gutter_width + lineTextStart(true, .unified);
     const pane_bg = palette.color(.pane_cursor_bg);
     const selection_bg = palette.color(.diff_selection_bg);
-    try std.testing.expect(character.surface.readCell(0, row).?.style.bg.eql(pane_bg));
-    try std.testing.expect(character.surface.readCell(text_col, row).?.style.bg.eql(selection_bg));
-    try std.testing.expect(character.surface.readCell(text_col + 1, row).?.style.bg.eql(selection_bg));
-    try std.testing.expect(character.surface.readCell(text_col + 2, row).?.style.bg.eql(selection_bg));
-    try std.testing.expect(character.surface.readCell(79, row).?.style.bg.eql(selection_bg));
-    try std.testing.expect(character.surface.readCell(text_col + 1, row).?.style.fg.eql(palette.color(.syntax_keyword)));
+    try std.testing.expect(character.surface.readCell(.{
+        .col = 0,
+        .row = row,
+    }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(character.surface.readCell(.{
+        .col = text_col,
+        .row = row,
+    }).?.style.bg.eql(selection_bg));
+    try std.testing.expect(character.surface.readCell(.{
+        .col = text_col + 1,
+        .row = row,
+    }).?.style.bg.eql(selection_bg));
+    try std.testing.expect(character.surface.readCell(.{
+        .col = text_col + 2,
+        .row = row,
+    }).?.style.bg.eql(selection_bg));
+    try std.testing.expect(character.surface.readCell(.{
+        .col = 79,
+        .row = row,
+    }).?.style.bg.eql(selection_bg));
+    try std.testing.expect(character.surface.readCell(.{
+        .col = text_col + 1,
+        .row = row,
+    }).?.style.fg.eql(palette.color(.syntax_keyword)));
 
     const paired_file: diff_parser.FileDiff = .{
         .header = "diff --git a/a b/a",
@@ -2801,9 +3094,18 @@ test "full-row diff background preserves cursor and selection precedence" {
     const geometry = sideBySideGeometry(bodyWidth(100));
     const old_last = cursor_gutter_width + geometry.separator_col - 1;
     const separator = cursor_gutter_width + geometry.separator_col;
-    try std.testing.expect(line.surface.readCell(old_last, row).?.style.bg.eql(selection_bg));
-    try std.testing.expect(line.surface.readCell(separator, row).?.style.bg.eql(pane_bg));
-    try std.testing.expect(line.surface.readCell(99, row).?.style.bg.eql(pane_bg));
+    try std.testing.expect(line.surface.readCell(.{
+        .col = old_last,
+        .row = row,
+    }).?.style.bg.eql(selection_bg));
+    try std.testing.expect(line.surface.readCell(.{
+        .col = separator,
+        .row = row,
+    }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(line.surface.readCell(.{
+        .col = 99,
+        .row = row,
+    }).?.style.bg.eql(pane_bg));
 }
 
 test "renderFile composes diff state as body background and marker foreground" {
@@ -2840,27 +3142,27 @@ test "renderFile composes diff state as body background and marker foreground" {
     try expectBgRange(&ts.surface, 4, number_region_end, cursor_gutter_width + lineTextStart(true, .unified), palette.color(.diff_removed_bg));
     try expectBgRange(&ts.surface, 5, number_region_end, cursor_gutter_width + lineTextStart(true, .unified), palette.color(.diff_added_bg));
 
-    const removed_old_line_number = ts.surface.readCell(3, 4).?;
+    const removed_old_line_number = ts.surface.readCell(.{ .col = 3, .row = 4 }).?;
     try std.testing.expect(removed_old_line_number.style.fg.eql(palette.color(.foreground)));
     try std.testing.expect(removed_old_line_number.style.bg.eql(palette.color(.diff_removed_line_number_bg)));
 
-    const removed_prefix = ts.surface.readCell(12, 4).?;
+    const removed_prefix = ts.surface.readCell(.{ .col = 12, .row = 4 }).?;
     try std.testing.expect(removed_prefix.style.fg.eql(palette.color(.diff_removed)));
     try std.testing.expect(removed_prefix.style.bg.eql(palette.color(.diff_removed_bg)));
 
-    const removed_body = ts.surface.readCell(14, 4).?;
+    const removed_body = ts.surface.readCell(.{ .col = 14, .row = 4 }).?;
     try std.testing.expect(removed_body.style.fg.eql(palette.color(.diff_removed)));
     try std.testing.expect(removed_body.style.bg.eql(palette.color(.diff_removed_bg)));
 
-    const added_line_number = ts.surface.readCell(7, 5).?;
+    const added_line_number = ts.surface.readCell(.{ .col = 7, .row = 5 }).?;
     try std.testing.expect(added_line_number.style.fg.eql(palette.color(.foreground)));
     try std.testing.expect(added_line_number.style.bg.eql(palette.color(.diff_added_line_number_bg)));
 
-    const added_prefix = ts.surface.readCell(12, 5).?;
+    const added_prefix = ts.surface.readCell(.{ .col = 12, .row = 5 }).?;
     try std.testing.expect(added_prefix.style.fg.eql(palette.color(.diff_added)));
     try std.testing.expect(added_prefix.style.bg.eql(palette.color(.diff_added_bg)));
 
-    const added_body = ts.surface.readCell(14, 5).?;
+    const added_body = ts.surface.readCell(.{ .col = 14, .row = 5 }).?;
     try std.testing.expect(added_body.style.fg.eql(palette.color(.diff_added)));
     try std.testing.expect(added_body.style.bg.eql(palette.color(.diff_added_bg)));
 }
@@ -2893,8 +3195,8 @@ test "renderFile fills unified gutter lead-in when line numbers are hidden" {
     });
 
     try expectBodyGutterLeadInBg(&ts.surface, 4, lineTextStart(false, .unified), palette.color(.diff_added_bg));
-    try ts.expectCellText(2, 4, "+");
-    try ts.expectCellText(4, 4, "n");
+    try ts.expectCellText(.{ .col = 2, .row = 4 }, "+");
+    try ts.expectCellText(.{ .col = 4, .row = 4 }, "n");
 }
 
 test "renderFile fills context gutter lead-in and line numbers with context background" {
@@ -2923,11 +3225,11 @@ test "renderFile fills context gutter lead-in and line numbers with context back
 
     try expectBodyGutterLeadInBg(&ts.surface, 4, lineTextStart(true, .unified), palette.color(.diff_context_bg));
 
-    const old_line_number = ts.surface.readCell(5, 4).?;
+    const old_line_number = ts.surface.readCell(.{ .col = 5, .row = 4 }).?;
     try std.testing.expect(old_line_number.style.fg.eql(palette.color(.diff_line_number)));
     try std.testing.expect(old_line_number.style.bg.eql(palette.color(.diff_context_bg)));
 
-    const new_line_number = ts.surface.readCell(10, 4).?;
+    const new_line_number = ts.surface.readCell(.{ .col = 10, .row = 4 }).?;
     try std.testing.expect(new_line_number.style.fg.eql(palette.color(.diff_line_number)));
     try std.testing.expect(new_line_number.style.bg.eql(palette.color(.diff_context_bg)));
 }
@@ -2967,20 +3269,20 @@ test "renderFile colors staged current hunk header without dimming body" {
         .palette = palette,
     });
 
-    const header_cell = ts.surface.readCell(2, 3).?;
+    const header_cell = ts.surface.readCell(.{ .col = 2, .row = 3 }).?;
     try std.testing.expect(header_cell.style.fg.eql(palette.color(.staged)));
     try std.testing.expect(!header_cell.style.dim);
     try std.testing.expect(header_cell.style.bg.eql(.default));
-    const gutter_cell = ts.surface.readCell(3, 4).?;
+    const gutter_cell = ts.surface.readCell(.{ .col = 3, .row = 4 }).?;
     try std.testing.expect(gutter_cell.style.bg.eql(theme.Palette.default().color(.diff_removed_line_number_bg)));
     try std.testing.expect(!gutter_cell.style.dim);
-    try std.testing.expect(!ts.surface.readCell(5, 4).?.style.dim);
-    try std.testing.expect(!ts.surface.readCell(12, 4).?.style.dim);
-    try ts.expectCellText(14, 4, "o");
-    const old_cell = ts.surface.readCell(14, 4).?;
+    try std.testing.expect(!ts.surface.readCell(.{ .col = 5, .row = 4 }).?.style.dim);
+    try std.testing.expect(!ts.surface.readCell(.{ .col = 12, .row = 4 }).?.style.dim);
+    try ts.expectCellText(.{ .col = 14, .row = 4 }, "o");
+    const old_cell = ts.surface.readCell(.{ .col = 14, .row = 4 }).?;
     try std.testing.expect(!old_cell.style.dim);
-    try ts.expectCellText(14, 5, "n");
-    const new_cell = ts.surface.readCell(14, 5).?;
+    try ts.expectCellText(.{ .col = 14, .row = 5 }, "n");
+    const new_cell = ts.surface.readCell(.{ .col = 14, .row = 5 }).?;
     try std.testing.expect(!new_cell.style.dim);
 }
 
@@ -3023,12 +3325,21 @@ test "renderFile colors current header and guide from exact per-hunk stage state
         .hunk_stages = .{ .per_hunk = &states },
         .palette = palette,
     });
-    try staged.expectCellText(1, body_start_row, "┏");
-    try staged.expectCellText(1, body_start_row + 1, "┗");
-    try staged.expectCellText(1, body_start_row + 2, " ");
-    try std.testing.expect(staged.surface.readCell(1, body_start_row).?.style.fg.eql(palette.color(.staged)));
-    try std.testing.expect(staged.surface.readCell(2, body_start_row).?.style.fg.eql(palette.color(.staged)));
-    try std.testing.expect(!staged.surface.readCell(cursor_gutter_width + lineTextStart(true, .unified), body_start_row + 1).?.style.dim);
+    try staged.expectCellText(.{ .col = 1, .row = body_start_row }, "┏");
+    try staged.expectCellText(.{ .col = 1, .row = body_start_row + 1 }, "┗");
+    try staged.expectCellText(.{ .col = 1, .row = body_start_row + 2 }, " ");
+    try std.testing.expect(staged.surface.readCell(.{
+        .col = 1,
+        .row = body_start_row,
+    }).?.style.fg.eql(palette.color(.staged)));
+    try std.testing.expect(staged.surface.readCell(.{
+        .col = 2,
+        .row = body_start_row,
+    }).?.style.fg.eql(palette.color(.staged)));
+    try std.testing.expect(!staged.surface.readCell(.{
+        .col = cursor_gutter_width + lineTextStart(true, .unified),
+        .row = body_start_row + 1,
+    }).?.style.dim);
 
     var unstaged: chasen.testing.TestSurface = undefined;
     try unstaged.init(80, 7);
@@ -3039,12 +3350,21 @@ test "renderFile colors current header and guide from exact per-hunk stage state
         .hunk_stages = .{ .per_hunk = &states },
         .palette = palette,
     });
-    try unstaged.expectCellText(1, body_start_row, " ");
-    try unstaged.expectCellText(1, body_start_row + 2, "┏");
-    try unstaged.expectCellText(1, body_start_row + 3, "┗");
-    try std.testing.expect(unstaged.surface.readCell(1, body_start_row + 2).?.style.fg.eql(palette.color(.diff_hunk)));
-    try std.testing.expect(unstaged.surface.readCell(2, body_start_row + 2).?.style.fg.eql(palette.color(.diff_hunk)));
-    try std.testing.expect(!unstaged.surface.readCell(cursor_gutter_width + lineTextStart(true, .unified), body_start_row + 3).?.style.dim);
+    try unstaged.expectCellText(.{ .col = 1, .row = body_start_row }, " ");
+    try unstaged.expectCellText(.{ .col = 1, .row = body_start_row + 2 }, "┏");
+    try unstaged.expectCellText(.{ .col = 1, .row = body_start_row + 3 }, "┗");
+    try std.testing.expect(unstaged.surface.readCell(.{
+        .col = 1,
+        .row = body_start_row + 2,
+    }).?.style.fg.eql(palette.color(.diff_hunk)));
+    try std.testing.expect(unstaged.surface.readCell(.{
+        .col = 2,
+        .row = body_start_row + 2,
+    }).?.style.fg.eql(palette.color(.diff_hunk)));
+    try std.testing.expect(!unstaged.surface.readCell(.{
+        .col = cursor_gutter_width + lineTextStart(true, .unified),
+        .row = body_start_row + 3,
+    }).?.style.dim);
 }
 
 test "whole-file and per-hunk staged authority converge on current hunk presentation" {
@@ -3085,10 +3405,16 @@ test "whole-file and per-hunk staged authority converge on current hunk presenta
         .palette = palette,
     });
 
-    const whole_file_guide = whole_file.surface.readCell(1, body_start_row).?;
-    const individual_hunk_guide = individual_hunk.surface.readCell(1, body_start_row).?;
-    const whole_file_header = whole_file.surface.readCell(2, body_start_row).?;
-    const individual_hunk_header = individual_hunk.surface.readCell(2, body_start_row).?;
+    const whole_file_guide = whole_file.surface.readCell(.{ .col = 1, .row = body_start_row }).?;
+    const individual_hunk_guide = individual_hunk.surface.readCell(.{
+        .col = 1,
+        .row = body_start_row,
+    }).?;
+    const whole_file_header = whole_file.surface.readCell(.{ .col = 2, .row = body_start_row }).?;
+    const individual_hunk_header = individual_hunk.surface.readCell(.{
+        .col = 2,
+        .row = body_start_row,
+    }).?;
     try std.testing.expect(whole_file_guide.style.fg.eql(palette.color(.staged)));
     try std.testing.expect(individual_hunk_guide.style.fg.eql(whole_file_guide.style.fg));
     try std.testing.expect(whole_file_header.style.fg.eql(palette.color(.staged)));
@@ -3135,11 +3461,11 @@ test "renderFile applies unified syntax spans without removing diff background" 
         .syntax = .initDirect(&spans, 0),
     });
 
-    const removed_cell = ts.surface.readCell(14, 4).?;
+    const removed_cell = ts.surface.readCell(.{ .col = 14, .row = 4 }).?;
     try std.testing.expect(removed_cell.style.fg.eql(palette.color(.syntax_keyword)));
     try std.testing.expect(removed_cell.style.bg.eql(palette.color(.diff_removed_bg)));
 
-    const added_cell = ts.surface.readCell(14, 5).?;
+    const added_cell = ts.surface.readCell(.{ .col = 14, .row = 5 }).?;
     try std.testing.expect(added_cell.style.fg.eql(palette.color(.syntax_string)));
     try std.testing.expect(added_cell.style.bg.eql(palette.color(.diff_added_bg)));
 }
@@ -3176,10 +3502,10 @@ test "renderFile hides unified diff prefix for highlighted hunk side and keeps f
 
     try renderFile(&ts.surface, file, .{ .requested_mode = .unified, .syntax = .initDirect(&spans, 0) });
 
-    try ts.expectCellText(12, 4, "-");
-    try ts.expectCellText(12, 5, " ");
-    try ts.expectCellText(12, 6, " ");
-    try ts.expectCellText(14, 6, "n");
+    try ts.expectCellText(.{ .col = 12, .row = 4 }, "-");
+    try ts.expectCellText(.{ .col = 12, .row = 5 }, " ");
+    try ts.expectCellText(.{ .col = 12, .row = 6 }, " ");
+    try ts.expectCellText(.{ .col = 14, .row = 6 }, "n");
 }
 
 test "renderFile normalizes highlighted unified body base foreground" {
@@ -3223,27 +3549,27 @@ test "renderFile normalizes highlighted unified body base foreground" {
         .hunk_stages = .all_staged,
     });
 
-    const context_cell = ts.surface.readCell(14, 4).?;
+    const context_cell = ts.surface.readCell(.{ .col = 14, .row = 4 }).?;
     try std.testing.expect(context_cell.style.fg.eql(.default));
     try std.testing.expect(context_cell.style.bg.eql(palette.color(.diff_context_bg)));
     try std.testing.expect(!context_cell.style.dim);
 
-    const removed_keyword = ts.surface.readCell(14, 5).?;
+    const removed_keyword = ts.surface.readCell(.{ .col = 14, .row = 5 }).?;
     try std.testing.expect(removed_keyword.style.fg.eql(palette.color(.syntax_keyword)));
     try std.testing.expect(removed_keyword.style.bg.eql(palette.color(.diff_removed_bg)));
     try std.testing.expect(!removed_keyword.style.dim);
 
-    const removed_identifier = ts.surface.readCell(18, 5).?;
+    const removed_identifier = ts.surface.readCell(.{ .col = 18, .row = 5 }).?;
     try std.testing.expect(removed_identifier.style.fg.eql(.default));
     try std.testing.expect(removed_identifier.style.bg.eql(palette.color(.diff_removed_bg)));
     try std.testing.expect(!removed_identifier.style.dim);
 
-    const added_identifier = ts.surface.readCell(18, 6).?;
+    const added_identifier = ts.surface.readCell(.{ .col = 18, .row = 6 }).?;
     try std.testing.expect(added_identifier.style.fg.eql(.default));
     try std.testing.expect(added_identifier.style.bg.eql(palette.color(.diff_added_bg)));
     try std.testing.expect(!added_identifier.style.dim);
 
-    const unspanned_added = ts.surface.readCell(14, 7).?;
+    const unspanned_added = ts.surface.readCell(.{ .col = 14, .row = 7 }).?;
     try std.testing.expect(unspanned_added.style.fg.eql(.default));
     try std.testing.expect(unspanned_added.style.bg.eql(palette.color(.diff_added_bg)));
     try std.testing.expect(!unspanned_added.style.dim);
@@ -3285,13 +3611,13 @@ test "renderFile keeps unified diff prefix when spans do not change foreground" 
 
     try renderFile(&ts.surface, file, .{ .requested_mode = .unified, .syntax = .initDirect(&spans, 0) });
 
-    try ts.expectCellText(12, 4, "+");
-    try ts.expectCellText(12, 5, "+");
+    try ts.expectCellText(.{ .col = 12, .row = 4 }, "+");
+    try ts.expectCellText(.{ .col = 12, .row = 5 }, "+");
 
-    const plain_cell = ts.surface.readCell(14, 4).?;
+    const plain_cell = ts.surface.readCell(.{ .col = 14, .row = 4 }).?;
     try std.testing.expect(plain_cell.style.fg.eql(theme.Palette.default().color(.diff_added)));
     try std.testing.expect(plain_cell.style.bg.eql(theme.Palette.default().color(.diff_added_bg)));
-    const fallback_cell = ts.surface.readCell(14, 5).?;
+    const fallback_cell = ts.surface.readCell(.{ .col = 14, .row = 5 }).?;
     try std.testing.expect(fallback_cell.style.fg.eql(theme.Palette.default().color(.diff_added)));
     try std.testing.expect(fallback_cell.style.bg.eql(theme.Palette.default().color(.diff_added_bg)));
 }
@@ -3326,9 +3652,9 @@ test "renderFile applies side-by-side context syntax spans per side" {
         .syntax = .initDirect(&spans, 0),
     });
 
-    const old_cell = ts.surface.readCell(9, 4).?;
+    const old_cell = ts.surface.readCell(.{ .col = 9, .row = 4 }).?;
     try std.testing.expect(old_cell.style.fg.eql(palette.color(.syntax_keyword)));
-    const new_cell = ts.surface.readCell(59, 4).?;
+    const new_cell = ts.surface.readCell(.{ .col = 59, .row = 4 }).?;
     try std.testing.expect(new_cell.style.fg.eql(palette.color(.syntax_string)));
 }
 
@@ -3369,10 +3695,10 @@ test "renderFile hides side-by-side diff prefixes by highlighted hunk side" {
     try expectBgRange(&ts.surface, 4, new_start, new_start + number_width, theme.Palette.default().color(.diff_added_line_number_bg));
     try expectBgRange(&ts.surface, 4, old_start + number_width, old_start + lineTextStart(true, .side_by_side), theme.Palette.default().color(.diff_removed_bg));
     try expectBgRange(&ts.surface, 4, new_start + number_width, new_start + lineTextStart(true, .side_by_side), theme.Palette.default().color(.diff_added_bg));
-    try ts.expectCellText(7, 4, " ");
-    try ts.expectCellText(57, 4, " ");
-    try ts.expectCellText(9, 4, "o");
-    try ts.expectCellText(59, 4, "n");
+    try ts.expectCellText(.{ .col = 7, .row = 4 }, " ");
+    try ts.expectCellText(.{ .col = 57, .row = 4 }, " ");
+    try ts.expectCellText(.{ .col = 9, .row = 4 }, "o");
+    try ts.expectCellText(.{ .col = 59, .row = 4 }, "n");
 }
 
 test "renderFile resolves reordered combined syntax in unified and side-by-side modes" {
@@ -3447,12 +3773,24 @@ test "renderFile resolves reordered combined syntax in unified and side-by-side 
     });
     const unified_text_col = cursor_gutter_width + lineTextStart(true, .unified);
     const unified_prefix_col = cursor_gutter_width + lineLayout(true, .unified).prefix_col;
-    try std.testing.expect(unified.surface.readCell(unified_text_col, body_start_row + 1).?.style.fg.eql(palette.color(.syntax_type)));
-    try std.testing.expect(unified.surface.readCell(unified_text_col, body_start_row + 2).?.style.fg.eql(palette.color(.syntax_number)));
-    try std.testing.expect(unified.surface.readCell(unified_text_col, body_start_row + 4).?.style.fg.eql(palette.color(.syntax_keyword)));
-    try std.testing.expect(unified.surface.readCell(unified_text_col, body_start_row + 5).?.style.fg.eql(palette.color(.syntax_string)));
-    try unified.expectCellText(unified_prefix_col, body_start_row + 1, " ");
-    try unified.expectCellText(unified_prefix_col, body_start_row + 5, " ");
+    try std.testing.expect(unified.surface.readCell(.{
+        .col = unified_text_col,
+        .row = body_start_row + 1,
+    }).?.style.fg.eql(palette.color(.syntax_type)));
+    try std.testing.expect(unified.surface.readCell(.{
+        .col = unified_text_col,
+        .row = body_start_row + 2,
+    }).?.style.fg.eql(palette.color(.syntax_number)));
+    try std.testing.expect(unified.surface.readCell(.{
+        .col = unified_text_col,
+        .row = body_start_row + 4,
+    }).?.style.fg.eql(palette.color(.syntax_keyword)));
+    try std.testing.expect(unified.surface.readCell(.{
+        .col = unified_text_col,
+        .row = body_start_row + 5,
+    }).?.style.fg.eql(palette.color(.syntax_string)));
+    try unified.expectCellText(.{ .col = unified_prefix_col, .row = body_start_row + 1 }, " ");
+    try unified.expectCellText(.{ .col = unified_prefix_col, .row = body_start_row + 5 }, " ");
 
     var side_by_side: chasen.testing.TestSurface = undefined;
     try side_by_side.init(100, 7);
@@ -3467,12 +3805,24 @@ test "renderFile resolves reordered combined syntax in unified and side-by-side 
     const new_text_col = cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side);
     const old_prefix_col = cursor_gutter_width + geometry.old.col + lineLayout(true, .side_by_side).prefix_col;
     const new_prefix_col = cursor_gutter_width + geometry.new.col + lineLayout(true, .side_by_side).prefix_col;
-    try std.testing.expect(side_by_side.surface.readCell(old_text_col, body_start_row + 1).?.style.fg.eql(palette.color(.syntax_type)));
-    try std.testing.expect(side_by_side.surface.readCell(new_text_col, body_start_row + 1).?.style.fg.eql(palette.color(.syntax_number)));
-    try std.testing.expect(side_by_side.surface.readCell(old_text_col, body_start_row + 3).?.style.fg.eql(palette.color(.syntax_keyword)));
-    try std.testing.expect(side_by_side.surface.readCell(new_text_col, body_start_row + 3).?.style.fg.eql(palette.color(.syntax_string)));
-    try side_by_side.expectCellText(old_prefix_col, body_start_row + 1, " ");
-    try side_by_side.expectCellText(new_prefix_col, body_start_row + 3, " ");
+    try std.testing.expect(side_by_side.surface.readCell(.{
+        .col = old_text_col,
+        .row = body_start_row + 1,
+    }).?.style.fg.eql(palette.color(.syntax_type)));
+    try std.testing.expect(side_by_side.surface.readCell(.{
+        .col = new_text_col,
+        .row = body_start_row + 1,
+    }).?.style.fg.eql(palette.color(.syntax_number)));
+    try std.testing.expect(side_by_side.surface.readCell(.{
+        .col = old_text_col,
+        .row = body_start_row + 3,
+    }).?.style.fg.eql(palette.color(.syntax_keyword)));
+    try std.testing.expect(side_by_side.surface.readCell(.{
+        .col = new_text_col,
+        .row = body_start_row + 3,
+    }).?.style.fg.eql(palette.color(.syntax_string)));
+    try side_by_side.expectCellText(.{ .col = old_prefix_col, .row = body_start_row + 1 }, " ");
+    try side_by_side.expectCellText(.{ .col = new_prefix_col, .row = body_start_row + 3 }, " ");
 }
 
 fn putOwnedTestSpan(
@@ -3512,10 +3862,22 @@ test "renderFile highlights only the selected side-by-side pane side" {
         },
     });
 
-    const old_line_number = ts.surface.readCell(cursor_gutter_width + geometry.old.col, 4).?;
-    const old_body = ts.surface.readCell(cursor_gutter_width + geometry.old.col + lineTextStart(true, .side_by_side), 4).?;
-    const new_line_number = ts.surface.readCell(cursor_gutter_width + geometry.new.col, 4).?;
-    const new_body = ts.surface.readCell(cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side), 4).?;
+    const old_line_number = ts.surface.readCell(.{
+        .col = cursor_gutter_width + geometry.old.col,
+        .row = 4,
+    }).?;
+    const old_body = ts.surface.readCell(.{
+        .col = cursor_gutter_width + geometry.old.col + lineTextStart(true, .side_by_side),
+        .row = 4,
+    }).?;
+    const new_line_number = ts.surface.readCell(.{
+        .col = cursor_gutter_width + geometry.new.col,
+        .row = 4,
+    }).?;
+    const new_body = ts.surface.readCell(.{
+        .col = cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side),
+        .row = 4,
+    }).?;
 
     try std.testing.expect(old_line_number.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(old_body.style.bg.eql(palette.color(.diff_selection_bg)));
@@ -3567,18 +3929,21 @@ test "review diff cursor unified whole-row selection preserves syntax without st
     });
 
     const text_col = cursor_gutter_width + lineTextStart(true, .unified);
-    const first = ts.surface.readCell(text_col, 4).?;
-    const selected_b = ts.surface.readCell(text_col + 1, 4).?;
-    const selected_c = ts.surface.readCell(text_col + 2, 4).?;
-    const last = ts.surface.readCell(text_col + 3, 4).?;
+    const first = ts.surface.readCell(.{ .col = text_col, .row = 4 }).?;
+    const selected_b = ts.surface.readCell(.{ .col = text_col + 1, .row = 4 }).?;
+    const selected_c = ts.surface.readCell(.{ .col = text_col + 2, .row = 4 }).?;
+    const last = ts.surface.readCell(.{ .col = text_col + 3, .row = 4 }).?;
     const pane_bg = palette.color(.pane_cursor_bg);
-    try std.testing.expect(ts.surface.readCell(0, 4).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(1, 4).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 0, .row = 4 }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 1, .row = 4 }).?.style.bg.eql(pane_bg));
     try std.testing.expect(first.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(selected_b.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(selected_c.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(last.style.bg.eql(palette.color(.diff_selection_bg)));
-    try std.testing.expect(ts.surface.readCell(79, 4).?.style.bg.eql(palette.color(.diff_selection_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 79,
+        .row = 4,
+    }).?.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(selected_b.style.fg.eql(palette.color(.syntax_keyword)));
     try std.testing.expect(selected_c.style.fg.eql(palette.color(.syntax_keyword)));
     try std.testing.expect(!selected_b.style.dim);
@@ -3625,15 +3990,33 @@ test "review diff cursor side-by-side character selection stays inside the locke
     const new_text = cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side);
     const separator = cursor_gutter_width + geometry.separator_col;
     const pane_bg = palette.color(.pane_cursor_bg);
-    try std.testing.expect(ts.surface.readCell(0, 4).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(1, 4).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(cursor_gutter_width + geometry.old.col, 4).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(old_text, 4).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(old_text + 1, 4).?.style.bg.eql(palette.color(.diff_selection_bg)));
-    try std.testing.expect(ts.surface.readCell(old_text + 2, 4).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(separator, 4).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(new_text + 1, 4).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(99, 4).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 0, .row = 4 }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 1, .row = 4 }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = cursor_gutter_width + geometry.old.col,
+        .row = 4,
+    }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = old_text,
+        .row = 4,
+    }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = old_text + 1,
+        .row = 4,
+    }).?.style.bg.eql(palette.color(.diff_selection_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = old_text + 2,
+        .row = 4,
+    }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = separator,
+        .row = 4,
+    }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = new_text + 1,
+        .row = 4,
+    }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 99, .row = 4 }).?.style.bg.eql(pane_bg));
 }
 
 test "review diff cursor unified TAB row selection preserves syntax" {
@@ -3677,12 +4060,18 @@ test "review diff cursor unified TAB row selection preserves syntax" {
     });
 
     const text_col = cursor_gutter_width + lineTextStart(true, .unified);
-    try std.testing.expect(ts.surface.readCell(text_col, 4).?.style.bg.eql(palette.color(.diff_selection_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = text_col,
+        .row = 4,
+    }).?.style.bg.eql(palette.color(.diff_selection_bg)));
     try expectBgRange(&ts.surface, 4, text_col + 1, text_col + 4, palette.color(.diff_selection_bg));
-    const b = ts.surface.readCell(text_col + 4, 4).?;
+    const b = ts.surface.readCell(.{ .col = text_col + 4, .row = 4 }).?;
     try std.testing.expect(b.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(b.style.fg.eql(palette.color(.syntax_keyword)));
-    try std.testing.expect(ts.surface.readCell(79, 4).?.style.bg.eql(palette.color(.diff_selection_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 79,
+        .row = 4,
+    }).?.style.bg.eql(palette.color(.diff_selection_bg)));
 }
 
 test "review diff cursor unified row keeps wide combining and emoji graphemes atomic" {
@@ -3721,14 +4110,17 @@ test "review diff cursor unified row keeps wide combining and emoji graphemes at
 
     const text_col = cursor_gutter_width + lineTextStart(true, .unified);
     const selection_bg = palette.color(.diff_selection_bg);
-    try std.testing.expect(ts.surface.readCell(text_col, 4).?.style.bg.eql(selection_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = text_col,
+        .row = 4,
+    }).?.style.bg.eql(selection_bg));
     // Vaxis stores a wide grapheme as one styled Cell with width 2, rather
     // than exposing its second occupied terminal column as another token.
     // Assert grapheme bytes and width together so a byte-interior or
     // partial-cell selection cannot satisfy this regression.
-    const wide = ts.surface.readCell(text_col + 1, 4).?;
-    const combining = ts.surface.readCell(text_col + 3, 4).?;
-    const emoji = ts.surface.readCell(text_col + 4, 4).?;
+    const wide = ts.surface.readCell(.{ .col = text_col + 1, .row = 4 }).?;
+    const combining = ts.surface.readCell(.{ .col = text_col + 3, .row = 4 }).?;
+    const emoji = ts.surface.readCell(.{ .col = text_col + 4, .row = 4 }).?;
     try std.testing.expectEqualStrings("界", wide.char.grapheme);
     try std.testing.expectEqual(@as(u8, 2), wide.char.width);
     try std.testing.expect(wide.style.bg.eql(selection_bg));
@@ -3737,8 +4129,14 @@ test "review diff cursor unified row keeps wide combining and emoji graphemes at
     try std.testing.expectEqualStrings("👩‍💻", emoji.char.grapheme);
     try std.testing.expectEqual(@as(u8, 2), emoji.char.width);
     try std.testing.expect(emoji.style.bg.eql(selection_bg));
-    try std.testing.expect(ts.surface.readCell(text_col + 6, 4).?.style.bg.eql(selection_bg));
-    try std.testing.expect(ts.surface.readCell(79, 4).?.style.bg.eql(selection_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = text_col + 6,
+        .row = 4,
+    }).?.style.bg.eql(selection_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 79,
+        .row = 4,
+    }).?.style.bg.eql(selection_bg));
 }
 
 test "renderFile normalizes highlighted side-by-side body base foreground" {
@@ -3772,10 +4170,10 @@ test "renderFile normalizes highlighted side-by-side body base foreground" {
         .syntax = .initDirect(&spans, 0),
     });
 
-    const old_identifier = ts.surface.readCell(13, 4).?;
+    const old_identifier = ts.surface.readCell(.{ .col = 13, .row = 4 }).?;
     try std.testing.expect(old_identifier.style.fg.eql(.default));
     try std.testing.expect(old_identifier.style.bg.eql(palette.color(.diff_removed_bg)));
-    const new_identifier = ts.surface.readCell(63, 4).?;
+    const new_identifier = ts.surface.readCell(.{ .col = 63, .row = 4 }).?;
     try std.testing.expect(new_identifier.style.fg.eql(.default));
     try std.testing.expect(new_identifier.style.bg.eql(palette.color(.diff_added_bg)));
 }
@@ -3809,8 +4207,8 @@ test "renderFile clips syntax spans through horizontal scroll without splitting 
         .syntax = .initDirect(&spans, 0),
     });
 
-    try ts.expectCellText(14, 4, "あ");
-    const cell = ts.surface.readCell(14, 4).?;
+    try ts.expectCellText(.{ .col = 14, .row = 4 }, "あ");
+    const cell = ts.surface.readCell(.{ .col = 14, .row = 4 }).?;
     try std.testing.expect(cell.style.fg.eql(palette.color(.syntax_string)));
     try std.testing.expect(cell.style.bg.eql(palette.color(.diff_added_bg)));
 }
@@ -3875,12 +4273,12 @@ test "selected hunk guide is drawn only for highlighted hunk" {
         .highlighted_hunk = 1,
     });
 
-    try ts.expectCellText(1, 3, " ");
-    try ts.expectCellText(1, 4, " ");
-    try ts.expectCellText(1, 5, "┏");
-    try ts.expectCellText(1, 6, "┗");
+    try ts.expectCellText(.{ .col = 1, .row = 3 }, " ");
+    try ts.expectCellText(.{ .col = 1, .row = 4 }, " ");
+    try ts.expectCellText(.{ .col = 1, .row = 5 }, "┏");
+    try ts.expectCellText(.{ .col = 1, .row = 6 }, "┗");
 
-    const guide_cell = ts.surface.readCell(1, 5).?;
+    const guide_cell = ts.surface.readCell(.{ .col = 1, .row = 5 }).?;
     try std.testing.expect(guide_cell.style.fg.eql(RenderStyles.fromPalette(.default()).hunk_guide.fg));
 }
 
@@ -3924,12 +4322,15 @@ test "side-by-side selected hunk guide is mirrored in center separator" {
 
     const geometry = sideBySideGeometry(bodyWidth(100));
     const separator_col = cursor_gutter_width + geometry.separator_col;
-    try ts.expectCellText(separator_col, 3, "│");
-    try ts.expectCellText(separator_col, 4, "│");
-    try ts.expectCellText(separator_col, 5, "╻");
-    try ts.expectCellText(separator_col, 6, "┃");
-    try ts.expectCellText(separator_col, 7, "╹");
-    try std.testing.expect(ts.surface.readCell(separator_col, 5).?.style.fg.eql(RenderStyles.fromPalette(.default()).hunk_guide.fg));
+    try ts.expectCellText(.{ .col = separator_col, .row = 3 }, "│");
+    try ts.expectCellText(.{ .col = separator_col, .row = 4 }, "│");
+    try ts.expectCellText(.{ .col = separator_col, .row = 5 }, "╻");
+    try ts.expectCellText(.{ .col = separator_col, .row = 6 }, "┃");
+    try ts.expectCellText(.{ .col = separator_col, .row = 7 }, "╹");
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = separator_col,
+        .row = 5,
+    }).?.style.fg.eql(RenderStyles.fromPalette(.default()).hunk_guide.fg));
 }
 
 test "side-by-side staged hunk colors current chrome without dimming body" {
@@ -3965,19 +4366,34 @@ test "side-by-side staged hunk colors current chrome without dimming body" {
         .palette = palette,
     });
 
-    try ts.expectCellText(1, body_start_row, "┏");
-    try ts.expectCellText(1, body_start_row + 1, "┗");
-    try std.testing.expect(ts.surface.readCell(1, body_start_row).?.style.fg.eql(palette.color(.staged)));
-    try std.testing.expect(ts.surface.readCell(2, body_start_row).?.style.fg.eql(palette.color(.staged)));
+    try ts.expectCellText(.{ .col = 1, .row = body_start_row }, "┏");
+    try ts.expectCellText(.{ .col = 1, .row = body_start_row + 1 }, "┗");
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 1,
+        .row = body_start_row,
+    }).?.style.fg.eql(palette.color(.staged)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 2,
+        .row = body_start_row,
+    }).?.style.fg.eql(palette.color(.staged)));
     const geometry = sideBySideGeometry(bodyWidth(100));
     const separator_col = cursor_gutter_width + geometry.separator_col;
-    try ts.expectCellText(separator_col, body_start_row, "╻");
-    try ts.expectCellText(separator_col, body_start_row + 1, "╹");
-    try std.testing.expect(ts.surface.readCell(separator_col, body_start_row).?.style.fg.eql(palette.color(.staged)));
+    try ts.expectCellText(.{ .col = separator_col, .row = body_start_row }, "╻");
+    try ts.expectCellText(.{ .col = separator_col, .row = body_start_row + 1 }, "╹");
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = separator_col,
+        .row = body_start_row,
+    }).?.style.fg.eql(palette.color(.staged)));
     const old_text_col = cursor_gutter_width + geometry.old.col + lineTextStart(true, .side_by_side);
     const new_text_col = cursor_gutter_width + geometry.new.col + lineTextStart(true, .side_by_side);
-    try std.testing.expect(!ts.surface.readCell(old_text_col, body_start_row + 1).?.style.dim);
-    try std.testing.expect(!ts.surface.readCell(new_text_col, body_start_row + 1).?.style.dim);
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = old_text_col,
+        .row = body_start_row + 1,
+    }).?.style.dim);
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = new_text_col,
+        .row = body_start_row + 1,
+    }).?.style.dim);
 }
 
 test "selected hunk guides are dim when pane is inactive" {
@@ -4017,9 +4433,9 @@ test "selected hunk guides are dim when pane is inactive" {
         .hunk_stages = .all_staged,
     });
 
-    const guide_cell = ts.surface.readCell(1, 5).?;
-    const header_cell = ts.surface.readCell(2, 5).?;
-    try ts.expectCellText(1, 5, "┏");
+    const guide_cell = ts.surface.readCell(.{ .col = 1, .row = 5 }).?;
+    const header_cell = ts.surface.readCell(.{ .col = 2, .row = 5 }).?;
+    try ts.expectCellText(.{ .col = 1, .row = 5 }, "┏");
     try std.testing.expect(guide_cell.style.dim);
     try std.testing.expect(guide_cell.style.fg.eql(RenderStyles.fromPalette(.default()).staged_hunk_guide.fg));
     try std.testing.expect(header_cell.style.fg.eql(RenderStyles.fromPalette(.default()).staged_hunk_header.fg));
@@ -4035,8 +4451,8 @@ test "selected hunk guides are dim when pane is inactive" {
     });
     const geometry = sideBySideGeometry(bodyWidth(100));
     const separator_col = cursor_gutter_width + geometry.separator_col;
-    const separator_guide = side_by_side.surface.readCell(separator_col, 5).?;
-    try side_by_side.expectCellText(separator_col, 5, "╻");
+    const separator_guide = side_by_side.surface.readCell(.{ .col = separator_col, .row = 5 }).?;
+    try side_by_side.expectCellText(.{ .col = separator_col, .row = 5 }, "╻");
     try std.testing.expect(separator_guide.style.dim);
     try std.testing.expect(separator_guide.style.fg.eql(RenderStyles.fromPalette(.default()).staged_hunk_guide.fg));
 }
@@ -4077,10 +4493,10 @@ test "selected hunk guide continues when hunk header is scrolled above viewport"
         .highlighted_hunk = 0,
     });
 
-    try ts.expectCellText(1, 3, "┃");
-    try ts.expectCellText(1, 4, "┃");
-    try ts.expectCellText(14, 3, "o");
-    try ts.expectCellText(14, 4, "t");
+    try ts.expectCellText(.{ .col = 1, .row = 3 }, "┃");
+    try ts.expectCellText(.{ .col = 1, .row = 4 }, "┃");
+    try ts.expectCellText(.{ .col = 14, .row = 3 }, "o");
+    try ts.expectCellText(.{ .col = 14, .row = 4 }, "t");
 }
 
 test "selected hunk guide is suppressed for folded highlighted hunk" {
@@ -4113,9 +4529,12 @@ test "selected hunk guide is suppressed for folded highlighted hunk" {
         .folded_hunks = &.{true},
     });
 
-    try ts.expectCellText(1, 3, " ");
-    try ts.expectCellText(2, 3, "▸");
-    try std.testing.expect(ts.surface.readCell(2, 3).?.style.fg.eql(theme.Palette.default().color(.staged)));
+    try ts.expectCellText(.{ .col = 1, .row = 3 }, " ");
+    try ts.expectCellText(.{ .col = 2, .row = 3 }, "▸");
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 2,
+        .row = 3,
+    }).?.style.fg.eql(theme.Palette.default().color(.staged)));
 
     var side_by_side: chasen.testing.TestSurface = undefined;
     try side_by_side.init(100, 5);
@@ -4127,7 +4546,10 @@ test "selected hunk guide is suppressed for folded highlighted hunk" {
         .folded_hunks = &.{true},
     });
     const geometry = sideBySideGeometry(bodyWidth(100));
-    try side_by_side.expectCellText(cursor_gutter_width + geometry.separator_col, 3, "│");
+    try side_by_side.expectCellText(
+        .{ .col = cursor_gutter_width + geometry.separator_col, .row = 3 },
+        "│",
+    );
 }
 
 test "displayPath prefers new path and strips git prefixes" {
@@ -4157,12 +4579,18 @@ test "full-row diff background fills generated content on new side" {
     const number_width = lineLayout(true, .side_by_side).prefix_col;
     try expectBgRange(&ts.surface, 3, new_start, new_start + number_width, theme.Palette.default().color(.diff_added_line_number_bg));
     try expectBgRange(&ts.surface, 3, new_start + number_width, new_start + lineTextStart(true, .side_by_side), theme.Palette.default().color(.diff_added_bg));
-    try std.testing.expect(!ts.surface.readCell(cursor_gutter_width + geometry.separator_col - 1, 3).?.style.bg.eql(theme.Palette.default().color(.diff_added_bg)));
-    try std.testing.expect(ts.surface.readCell(89, 3).?.style.bg.eql(theme.Palette.default().color(.diff_added_bg)));
-    try ts.expectCellText(0, 0, "s");
-    try ts.expectCellText(cursor_gutter_width + geometry.separator_col, 3, "│");
-    try ts.expectCellText(52, 3, "+");
-    try ts.expectCellText(54, 3, "c");
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = cursor_gutter_width + geometry.separator_col - 1,
+        .row = 3,
+    }).?.style.bg.eql(theme.Palette.default().color(.diff_added_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 89,
+        .row = 3,
+    }).?.style.bg.eql(theme.Palette.default().color(.diff_added_bg)));
+    try ts.expectCellText(.{ .col = 0, .row = 0 }, "s");
+    try ts.expectCellText(.{ .col = cursor_gutter_width + geometry.separator_col, .row = 3 }, "│");
+    try ts.expectCellText(.{ .col = 52, .row = 3 }, "+");
+    try ts.expectCellText(.{ .col = 54, .row = 3 }, "c");
 }
 
 test "renderGeneratedAddedFile draws cursor marker" {
@@ -4178,9 +4606,9 @@ test "renderGeneratedAddedFile draws cursor marker" {
         .cursor_offset = 1,
     });
 
-    try ts.expectCellText(0, 3, " ");
-    try ts.expectCellText(0, 4, "▌");
-    try ts.expectCellText(14, 4, "t");
+    try ts.expectCellText(.{ .col = 0, .row = 3 }, " ");
+    try ts.expectCellText(.{ .col = 0, .row = 4 }, "▌");
+    try ts.expectCellText(.{ .col = 14, .row = 4 }, "t");
 }
 
 test "renderGeneratedAddedFile applies source syntax and hides plain added prefix" {
@@ -4209,14 +4637,14 @@ test "renderGeneratedAddedFile applies source syntax and hides plain added prefi
         .source_has_visible_syntax = true,
     });
 
-    try ts.expectCellText(12, 3, " ");
-    try ts.expectCellText(12, 4, " ");
-    const keyword = ts.surface.readCell(14, 3).?;
+    try ts.expectCellText(.{ .col = 12, .row = 3 }, " ");
+    try ts.expectCellText(.{ .col = 12, .row = 4 }, " ");
+    const keyword = ts.surface.readCell(.{ .col = 14, .row = 3 }).?;
     try std.testing.expect(keyword.style.fg.eql(theme.Palette.default().color(.accent)));
     try std.testing.expect(keyword.style.bg.eql(theme.Palette.default().color(.diff_added_bg)));
-    const identifier = ts.surface.readCell(20, 3).?;
+    const identifier = ts.surface.readCell(.{ .col = 20, .row = 3 }).?;
     try std.testing.expect(identifier.style.fg.eql(.default));
-    const comment = ts.surface.readCell(14, 4).?;
+    const comment = ts.surface.readCell(.{ .col = 14, .row = 4 }).?;
     try std.testing.expect(comment.style.fg.eql(theme.Palette.default().color(.muted)));
 }
 
@@ -4247,9 +4675,9 @@ test "narrow side-by-side request labels file header as automatic unified fallba
 
     try renderFile(&ts.surface, file, .{ .requested_mode = .side_by_side });
 
-    try ts.expectCellText(35, 0, "u");
-    try ts.expectCellText(43, 0, "(");
-    try ts.expectCellText(44, 0, "a");
+    try ts.expectCellText(.{ .col = 35, .row = 0 }, "u");
+    try ts.expectCellText(.{ .col = 43, .row = 0 }, "(");
+    try ts.expectCellText(.{ .col = 44, .row = 0 }, "a");
 }
 
 test "side-by-side clips old column before new column" {
@@ -4288,11 +4716,11 @@ test "side-by-side clips old column before new column" {
     try renderFile(&ts.surface, file, .{ .requested_mode = .side_by_side });
 
     const gutter_col: u16 = 41;
-    try ts.expectCellText(gutter_col, 4, "│");
-    try ts.expectCellText(gutter_col + 8, 4, "n");
-    try ts.expectCellText(gutter_col + 9, 4, "e");
-    try ts.expectCellText(gutter_col + 10, 4, "w");
-    try ts.expectCellText(gutter_col + 12, 4, " ");
+    try ts.expectCellText(.{ .col = gutter_col, .row = 4 }, "│");
+    try ts.expectCellText(.{ .col = gutter_col + 8, .row = 4 }, "n");
+    try ts.expectCellText(.{ .col = gutter_col + 9, .row = 4 }, "e");
+    try ts.expectCellText(.{ .col = gutter_col + 10, .row = 4 }, "w");
+    try ts.expectCellText(.{ .col = gutter_col + 12, .row = 4 }, " ");
 }
 
 test "side-by-side hunk header is clipped before the new column" {
@@ -4320,11 +4748,11 @@ test "side-by-side hunk header is clipped before the new column" {
     try renderFile(&ts.surface, file, .{ .requested_mode = .side_by_side });
 
     const gutter_col: u16 = 41;
-    try ts.expectCellText(4, 3, "@");
-    try ts.expectCellText(5, 3, "@");
-    try ts.expectCellText(gutter_col, 3, "│");
-    try ts.expectCellText(gutter_col + 1, 3, " ");
-    try ts.expectCellText(gutter_col + 8, 3, " ");
+    try ts.expectCellText(.{ .col = 4, .row = 3 }, "@");
+    try ts.expectCellText(.{ .col = 5, .row = 3 }, "@");
+    try ts.expectCellText(.{ .col = gutter_col, .row = 3 }, "│");
+    try ts.expectCellText(.{ .col = gutter_col + 1, .row = 3 }, " ");
+    try ts.expectCellText(.{ .col = gutter_col + 8, .row = 3 }, " ");
 }
 
 test "header clipping keeps filename tail visible" {
@@ -4342,8 +4770,8 @@ test "header clipping keeps filename tail visible" {
 
     try renderFile(&ts.surface, file, .{});
 
-    try ts.expectCellText(0, 0, "…");
-    try ts.expectCellText(15, 0, "g");
+    try ts.expectCellText(.{ .col = 0, .row = 0 }, "…");
+    try ts.expectCellText(.{ .col = 15, .row = 0 }, "g");
 }
 
 test "header clipping keeps path tail without repo prefix" {
@@ -4361,10 +4789,10 @@ test "header clipping keeps path tail without repo prefix" {
 
     try renderFile(&ts.surface, file, .{});
 
-    try ts.expectCellText(0, 0, "…");
-    try ts.expectCellText(9, 0, "g");
-    try ts.expectCellText(11, 0, "+");
-    try ts.expectCellText(12, 0, "0");
+    try ts.expectCellText(.{ .col = 0, .row = 0 }, "…");
+    try ts.expectCellText(.{ .col = 9, .row = 0 }, "g");
+    try ts.expectCellText(.{ .col = 11, .row = 0 }, "+");
+    try ts.expectCellText(.{ .col = 12, .row = 0 }, "0");
 }
 
 test "headerLayout separates path target from stats and mode" {
@@ -4408,8 +4836,8 @@ test "header selection highlights path without highlighting stats" {
         .header_selection = true,
     });
 
-    const path_cell = ts.surface.readCell(0, 0).?;
-    const stats_cell = ts.surface.readCell(14, 0).?;
+    const path_cell = ts.surface.readCell(.{ .col = 0, .row = 0 }).?;
+    const stats_cell = ts.surface.readCell(.{ .col = 14, .row = 0 }).?;
     const selection_bg = theme.Palette.default().color(.diff_cursor);
     try std.testing.expect(path_cell.style.bg.eql(selection_bg));
     try std.testing.expect(!stats_cell.style.bg.eql(selection_bg));
@@ -4422,12 +4850,12 @@ test "raw hunk bytes render without carriage return cells" {
     const document = try diff_parser.parse(std.testing.allocator, "--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\r\n+new\r\n");
     defer document.deinit(std.testing.allocator);
     try renderFile(&ts.surface, document.files[0], .{ .requested_mode = .unified });
-    try ts.expectCellText(14, 4, "o");
-    try ts.expectCellText(16, 4, "d");
-    try ts.expectCellText(17, 4, " ");
-    try ts.expectCellText(14, 5, "n");
+    try ts.expectCellText(.{ .col = 14, .row = 4 }, "o");
+    try ts.expectCellText(.{ .col = 16, .row = 4 }, "d");
+    try ts.expectCellText(.{ .col = 17, .row = 4 }, " ");
+    try ts.expectCellText(.{ .col = 14, .row = 5 }, "n");
     for (0..8) |y| for (0..40) |x| {
-        const cell = ts.surface.readCell(@intCast(x), @intCast(y)).?;
+        const cell = ts.surface.readCell(.{ .col = @intCast(x), .row = @intCast(y) }).?;
         try std.testing.expect(std.mem.indexOfScalar(u8, cell.char.grapheme, '\r') == null);
     };
 }
@@ -4459,14 +4887,14 @@ test "line wrap continues long unified lines on following rows without gutter te
 
     try renderFile(&ts.surface, file, .{ .requested_mode = .unified, .line_wrap = true, .horizontal_scroll = 4 });
 
-    try ts.expectCellText(10, 4, "1");
-    try ts.expectCellText(14, 4, "0");
-    try ts.expectCellText(31, 4, "h");
-    try ts.expectCellText(10, 5, " ");
-    try ts.expectCellText(14, 5, "i");
-    try ts.expectCellText(31, 5, "z");
-    try ts.expectCellText(10, 6, "2");
-    try ts.expectCellText(14, 6, "n");
+    try ts.expectCellText(.{ .col = 10, .row = 4 }, "1");
+    try ts.expectCellText(.{ .col = 14, .row = 4 }, "0");
+    try ts.expectCellText(.{ .col = 31, .row = 4 }, "h");
+    try ts.expectCellText(.{ .col = 10, .row = 5 }, " ");
+    try ts.expectCellText(.{ .col = 14, .row = 5 }, "i");
+    try ts.expectCellText(.{ .col = 31, .row = 5 }, "z");
+    try ts.expectCellText(.{ .col = 10, .row = 6 }, "2");
+    try ts.expectCellText(.{ .col = 14, .row = 6 }, "n");
 }
 
 test "wrapped row height takes the taller side in side-by-side" {
@@ -4492,11 +4920,14 @@ test "wrap rendering preserves parsed grapheme syntax and generated narrow repla
     });
     const palette = theme.Palette.default();
     try renderFile(&parsed.surface, document.files[0], .{ .line_wrap = true, .syntax = .initDirect(&spans, 0) });
-    try parsed.expectCellText(31, 4, " ");
-    try parsed.expectCellText(14, 5, "界");
-    try parsed.expectCellText(16, 5, "z");
-    try parsed.expectCellText(12, 5, " ");
-    try std.testing.expect(parsed.surface.readCell(14, 5).?.style.fg.eql(palette.color(.syntax_keyword)));
+    try parsed.expectCellText(.{ .col = 31, .row = 4 }, " ");
+    try parsed.expectCellText(.{ .col = 14, .row = 5 }, "界");
+    try parsed.expectCellText(.{ .col = 16, .row = 5 }, "z");
+    try parsed.expectCellText(.{ .col = 12, .row = 5 }, " ");
+    try std.testing.expect(parsed.surface.readCell(.{
+        .col = 14,
+        .row = 5,
+    }).?.style.fg.eql(palette.color(.syntax_keyword)));
 
     var generated: chasen.testing.TestSurface = undefined;
     try generated.init(15, 6);
@@ -4513,10 +4944,16 @@ test "wrap rendering preserves parsed grapheme syntax and generated narrow repla
             .end = .{ .hunk_index = 0, .line_index = 0, .leading = 0, .trailing = 11 },
         },
     });
-    try generated.expectCellText(14, 3, "�");
-    try generated.expectCellText(14, 4, "z");
-    try std.testing.expect(generated.surface.readCell(14, 3).?.style.bg.eql(palette.color(.diff_selection_bg)));
-    try std.testing.expect(!generated.surface.readCell(14, 4).?.style.bg.eql(palette.color(.diff_selection_bg)));
+    try generated.expectCellText(.{ .col = 14, .row = 3 }, "�");
+    try generated.expectCellText(.{ .col = 14, .row = 4 }, "z");
+    try std.testing.expect(generated.surface.readCell(.{
+        .col = 14,
+        .row = 3,
+    }).?.style.bg.eql(palette.color(.diff_selection_bg)));
+    try std.testing.expect(!generated.surface.readCell(.{
+        .col = 14,
+        .row = 4,
+    }).?.style.bg.eql(palette.color(.diff_selection_bg)));
 }
 
 test "unified horizontal scroll keeps line numbers and prefix fixed" {
@@ -4545,13 +4982,13 @@ test "unified horizontal scroll keeps line numbers and prefix fixed" {
 
     try renderFile(&ts.surface, file, .{ .requested_mode = .unified, .horizontal_scroll = 4 });
 
-    try ts.expectCellText(0, 4, " ");
-    try ts.expectCellText(5, 4, "1");
-    try ts.expectCellText(10, 4, "1");
-    try ts.expectCellText(12, 4, " ");
-    try ts.expectCellText(14, 4, "4");
-    try ts.expectCellText(15, 4, "5");
-    try ts.expectCellText(31, 4, "l");
+    try ts.expectCellText(.{ .col = 0, .row = 4 }, " ");
+    try ts.expectCellText(.{ .col = 5, .row = 4 }, "1");
+    try ts.expectCellText(.{ .col = 10, .row = 4 }, "1");
+    try ts.expectCellText(.{ .col = 12, .row = 4 }, " ");
+    try ts.expectCellText(.{ .col = 14, .row = 4 }, "4");
+    try ts.expectCellText(.{ .col = 15, .row = 4 }, "5");
+    try ts.expectCellText(.{ .col = 31, .row = 4 }, "l");
 }
 
 test "unified line numbers can be hidden while keeping prefix" {
@@ -4580,10 +5017,10 @@ test "unified line numbers can be hidden while keeping prefix" {
 
     try renderFile(&ts.surface, file, .{ .requested_mode = .unified, .line_numbers = false });
 
-    try ts.expectCellText(2, 4, "+");
-    try ts.expectCellText(4, 4, "n");
-    try ts.expectCellText(5, 4, "e");
-    try ts.expectCellText(6, 4, "w");
+    try ts.expectCellText(.{ .col = 2, .row = 4 }, "+");
+    try ts.expectCellText(.{ .col = 4, .row = 4 }, "n");
+    try ts.expectCellText(.{ .col = 5, .row = 4 }, "e");
+    try ts.expectCellText(.{ .col = 6, .row = 4 }, "w");
 }
 
 test "parsed file header keeps semantic statistics and metadata when inactive" {
@@ -4680,9 +5117,9 @@ test "side-by-side horizontal scroll keeps gutter fixed" {
 
     try renderFile(&ts.surface, file, .{ .requested_mode = .side_by_side, .horizontal_scroll = 4 });
 
-    try ts.expectCellText(9, 4, "0");
-    try ts.expectCellText(41, 4, "│");
-    try ts.expectCellText(49, 4, "a");
+    try ts.expectCellText(.{ .col = 9, .row = 4 }, "0");
+    try ts.expectCellText(.{ .col = 41, .row = 4 }, "│");
+    try ts.expectCellText(.{ .col = 49, .row = 4 }, "a");
 }
 
 test "side-by-side line numbers can be hidden while keeping prefixes" {
@@ -4712,11 +5149,11 @@ test "side-by-side line numbers can be hidden while keeping prefixes" {
 
     try renderFile(&ts.surface, file, .{ .requested_mode = .side_by_side, .line_numbers = false });
 
-    try ts.expectCellText(2, 4, "-");
-    try ts.expectCellText(4, 4, "o");
-    try ts.expectCellText(41, 4, "│");
-    try ts.expectCellText(42, 4, "+");
-    try ts.expectCellText(44, 4, "n");
+    try ts.expectCellText(.{ .col = 2, .row = 4 }, "-");
+    try ts.expectCellText(.{ .col = 4, .row = 4 }, "o");
+    try ts.expectCellText(.{ .col = 41, .row = 4 }, "│");
+    try ts.expectCellText(.{ .col = 42, .row = 4 }, "+");
+    try ts.expectCellText(.{ .col = 44, .row = 4 }, "n");
 }
 
 test "renderFile can start from cached viewport offset" {
@@ -4763,12 +5200,12 @@ test "renderFile can start from cached viewport offset" {
         .line_index = index,
     });
 
-    try ts.expectCellText(4, 3, "@");
-    try ts.expectCellText(5, 3, "@");
-    try ts.expectCellText(14, 4, "s");
-    try ts.expectCellText(15, 4, "a");
-    try ts.expectCellText(16, 4, "m");
-    try ts.expectCellText(17, 4, "e");
+    try ts.expectCellText(.{ .col = 4, .row = 3 }, "@");
+    try ts.expectCellText(.{ .col = 5, .row = 3 }, "@");
+    try ts.expectCellText(.{ .col = 14, .row = 4 }, "s");
+    try ts.expectCellText(.{ .col = 15, .row = 4 }, "a");
+    try ts.expectCellText(.{ .col = 16, .row = 4 }, "m");
+    try ts.expectCellText(.{ .col = 17, .row = 4 }, "e");
 }
 
 test "renderFile cursor marker uses absolute body offset and dims when pane is inactive" {
@@ -4812,10 +5249,13 @@ test "renderFile cursor marker uses absolute body offset and dims when pane is i
         .line_index = index,
     });
 
-    try ts.expectCellText(0, 3, " ");
-    try ts.expectCellText(0, 4, "▌");
-    try std.testing.expect(ts.surface.readCell(0, 4).?.style.dim);
-    try std.testing.expect(!ts.surface.readCell(79, 4).?.style.bg.eql(theme.Palette.default().color(.pane_cursor_bg)));
+    try ts.expectCellText(.{ .col = 0, .row = 3 }, " ");
+    try ts.expectCellText(.{ .col = 0, .row = 4 }, "▌");
+    try std.testing.expect(ts.surface.readCell(.{ .col = 0, .row = 4 }).?.style.dim);
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 79,
+        .row = 4,
+    }).?.style.bg.eql(theme.Palette.default().color(.pane_cursor_bg)));
 }
 
 fn reviewCursorTestPalette() theme.Palette {
@@ -4866,20 +5306,32 @@ test "review diff cursor composes unified selection inside pane chrome" {
     const row: u16 = body_start_row + 1;
     const pane_bg = palette.color(.pane_cursor_bg);
     const selection_bg = palette.color(.diff_selection_bg);
-    try std.testing.expect(ts.surface.readCell(0, row).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(1, row).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(2, row).?.style.bg.eql(selection_bg));
-    const old_number = ts.surface.readCell(5, row).?;
-    const new_number = ts.surface.readCell(10, row).?;
+    try std.testing.expect(ts.surface.readCell(.{ .col = 0, .row = row }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 1, .row = row }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 2,
+        .row = row,
+    }).?.style.bg.eql(selection_bg));
+    const old_number = ts.surface.readCell(.{ .col = 5, .row = row }).?;
+    const new_number = ts.surface.readCell(.{ .col = 10, .row = row }).?;
     try std.testing.expect(old_number.style.bg.eql(selection_bg));
     try std.testing.expect(new_number.style.bg.eql(selection_bg));
     try std.testing.expect(old_number.style.fg.eql(palette.color(.pane_active_line_number)));
     try std.testing.expect(new_number.style.fg.eql(palette.color(.pane_active_line_number)));
-    const text = ts.surface.readCell(cursor_gutter_width + lineTextStart(true, .unified), row).?;
+    const text = ts.surface.readCell(.{
+        .col = cursor_gutter_width + lineTextStart(true, .unified),
+        .row = row,
+    }).?;
     try std.testing.expect(text.style.bg.eql(selection_bg));
     try std.testing.expect(!text.style.dim);
-    try std.testing.expect(ts.surface.readCell(79, row).?.style.bg.eql(selection_bg));
-    try std.testing.expect(!ts.surface.readCell(79, body_start_row).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 79,
+        .row = row,
+    }).?.style.bg.eql(selection_bg));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 79,
+        .row = body_start_row,
+    }).?.style.bg.eql(pane_bg));
 }
 
 test "review diff cursor keeps side-by-side separator outside selected side" {
@@ -4925,15 +5377,33 @@ test "review diff cursor keeps side-by-side separator outside selected side" {
     const old_start = cursor_gutter_width + geometry.old.col;
     const separator = cursor_gutter_width + geometry.separator_col;
     const new_start = cursor_gutter_width + geometry.new.col;
-    try std.testing.expect(ts.surface.readCell(0, row).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(1, row).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(old_start, row).?.style.bg.eql(selection_bg));
-    try std.testing.expect(ts.surface.readCell(separator - 1, row).?.style.bg.eql(selection_bg));
-    try std.testing.expect(ts.surface.readCell(separator, row).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(new_start, row).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(99, row).?.style.bg.eql(pane_bg));
-    try std.testing.expect(ts.surface.readCell(old_start + 3, row).?.style.fg.eql(palette.color(.pane_active_line_number)));
-    try std.testing.expect(ts.surface.readCell(new_start + 3, row).?.style.fg.eql(palette.color(.pane_active_line_number)));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 0, .row = row }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 1, .row = row }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = old_start,
+        .row = row,
+    }).?.style.bg.eql(selection_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = separator - 1,
+        .row = row,
+    }).?.style.bg.eql(selection_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = separator,
+        .row = row,
+    }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = new_start,
+        .row = row,
+    }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 99, .row = row }).?.style.bg.eql(pane_bg));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = old_start + 3,
+        .row = row,
+    }).?.style.fg.eql(palette.color(.pane_active_line_number)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = new_start + 3,
+        .row = row,
+    }).?.style.fg.eql(palette.color(.pane_active_line_number)));
 }
 
 test "review diff cursor restores parsed signs from cross-row syntax authority" {
@@ -4970,26 +5440,32 @@ test "review diff cursor restores parsed signs from cross-row syntax authority" 
     try removed.init(80, 8);
     defer removed.deinit();
     try renderFile(&removed.surface, file, .{ .requested_mode = .unified, .cursor_offset = 1, .syntax = .initDirect(&spans, 0) });
-    try removed.expectCellText(12, 4, "-");
-    try removed.expectCellText(12, 5, " ");
-    try std.testing.expect(removed.surface.readCell(12, 4).?.style.bg.eql(theme.Palette.default().color(.pane_cursor_bg)));
+    try removed.expectCellText(.{ .col = 12, .row = 4 }, "-");
+    try removed.expectCellText(.{ .col = 12, .row = 5 }, " ");
+    try std.testing.expect(removed.surface.readCell(.{
+        .col = 12,
+        .row = 4,
+    }).?.style.bg.eql(theme.Palette.default().color(.pane_cursor_bg)));
 
     var added: chasen.testing.TestSurface = undefined;
     try added.init(80, 8);
     defer added.deinit();
     try renderFile(&added.surface, file, .{ .requested_mode = .unified, .cursor_offset = 3, .syntax = .initDirect(&spans, 0) });
-    try added.expectCellText(12, 6, "+");
-    try added.expectCellText(12, 7, " ");
+    try added.expectCellText(.{ .col = 12, .row = 6 }, "+");
+    try added.expectCellText(.{ .col = 12, .row = 7 }, " ");
 
     var split: chasen.testing.TestSurface = undefined;
     try split.init(100, 6);
     defer split.deinit();
     try renderFile(&split.surface, file, .{ .requested_mode = .side_by_side, .cursor_offset = 1, .syntax = .initDirect(&spans, 0) });
     const geometry = sideBySideGeometry(bodyWidth(100));
-    try split.expectCellText(cursor_gutter_width + geometry.old.col + lineLayout(true, .side_by_side).prefix_col, 4, "-");
-    try split.expectCellText(cursor_gutter_width + geometry.new.col + lineLayout(true, .side_by_side).prefix_col, 4, "+");
-    try split.expectCellText(cursor_gutter_width + geometry.old.col + lineLayout(true, .side_by_side).prefix_col, 5, " ");
-    try split.expectCellText(cursor_gutter_width + geometry.new.col + lineLayout(true, .side_by_side).prefix_col, 5, " ");
+    const prefix_col = lineLayout(true, .side_by_side).prefix_col;
+    const old_col = cursor_gutter_width + geometry.old.col + prefix_col;
+    const new_col = cursor_gutter_width + geometry.new.col + prefix_col;
+    try split.expectCellText(.{ .col = old_col, .row = 4 }, "-");
+    try split.expectCellText(.{ .col = new_col, .row = 4 }, "+");
+    try split.expectCellText(.{ .col = old_col, .row = 5 }, " ");
+    try split.expectCellText(.{ .col = new_col, .row = 5 }, " ");
 }
 
 test "review diff cursor restores generated sign from cross-row syntax authority" {
@@ -5012,10 +5488,16 @@ test "review diff cursor restores generated sign from cross-row syntax authority
         .source_has_visible_syntax = true,
     });
 
-    try ts.expectCellText(12, 3, "+");
-    try ts.expectCellText(12, 4, " ");
-    try std.testing.expect(ts.surface.readCell(12, 3).?.style.bg.eql(theme.Palette.default().color(.pane_cursor_bg)));
-    try std.testing.expect(ts.surface.readCell(14, 4).?.style.fg.eql(theme.Palette.default().color(.accent)));
+    try ts.expectCellText(.{ .col = 12, .row = 3 }, "+");
+    try ts.expectCellText(.{ .col = 12, .row = 4 }, " ");
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 12,
+        .row = 3,
+    }).?.style.bg.eql(theme.Palette.default().color(.pane_cursor_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 14,
+        .row = 4,
+    }).?.style.fg.eql(theme.Palette.default().color(.accent)));
 }
 
 test "review diff cursor covers metadata binary and hunk rows only while active" {
@@ -5053,7 +5535,10 @@ test "review diff cursor covers metadata binary and hunk rows only while active"
     try renderFile(&hunk.surface, text_file, .{ .cursor_offset = 1, .palette = palette, .hunk_stages = .all_staged });
     try expectBgRange(&hunk.surface, body_start_row + 1, 0, 80, palette.color(.pane_cursor_bg));
     // A hunk header without highlighted_hunk remains readable under the cursor.
-    try std.testing.expect(!hunk.surface.readCell(2, body_start_row + 1).?.style.dim);
+    try std.testing.expect(!hunk.surface.readCell(.{
+        .col = 2,
+        .row = body_start_row + 1,
+    }).?.style.dim);
 
     var binary: chasen.testing.TestSurface = undefined;
     try binary.init(80, 5);
@@ -5065,7 +5550,10 @@ test "review diff cursor covers metadata binary and hunk rows only while active"
     try inactive.init(80, 6);
     defer inactive.deinit();
     try renderFile(&inactive.surface, text_file, .{ .cursor_offset = 2, .pane_active = false, .palette = palette });
-    try std.testing.expect(!inactive.surface.readCell(79, body_start_row + 2).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(!inactive.surface.readCell(.{
+        .col = 79,
+        .row = body_start_row + 2,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
 }
 
 test "renderFile can start from cached side-by-side viewport offset" {
@@ -5104,11 +5592,11 @@ test "renderFile can start from cached side-by-side viewport offset" {
         .line_index = index,
     });
 
-    try ts.expectCellText(9, 3, "o");
-    try ts.expectCellText(10, 3, "l");
-    try ts.expectCellText(11, 3, "d");
-    try ts.expectCellText(41, 3, "│");
-    try ts.expectCellText(49, 3, "n");
-    try ts.expectCellText(50, 3, "e");
-    try ts.expectCellText(51, 3, "w");
+    try ts.expectCellText(.{ .col = 9, .row = 3 }, "o");
+    try ts.expectCellText(.{ .col = 10, .row = 3 }, "l");
+    try ts.expectCellText(.{ .col = 11, .row = 3 }, "d");
+    try ts.expectCellText(.{ .col = 41, .row = 3 }, "│");
+    try ts.expectCellText(.{ .col = 49, .row = 3 }, "n");
+    try ts.expectCellText(.{ .col = 50, .row = 3 }, "e");
+    try ts.expectCellText(.{ .col = 51, .row = 3 }, "w");
 }

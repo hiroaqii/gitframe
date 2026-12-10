@@ -606,7 +606,7 @@ test "wrap viewport reaches a tall line tail and keeps search and j k line based
         try changes_view.viewDiffPane(ctx, &ts.surface, app.pages.changes.load.state.loaded.loaded);
         try std.testing.expectEqualDeep(before, app.pages.changes.viewer.diff_scroll);
         // The marker follows this source row's first visible continuation.
-        try ts.expectCellText(0, diff_render.body_start_row, "»");
+        try ts.expectCellText(.{ .col = 0, .row = diff_render.body_start_row }, "»");
         const snapshot = try ts.snapshot(allocator);
         defer allocator.free(snapshot);
         if (std.mem.indexOf(u8, snapshot, "END") != null) {

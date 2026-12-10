@@ -473,8 +473,14 @@ test "changes file filter uses compact discoverability row including all" {
     const snapshot = try ts.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "Files [modified]  (F: filter)") != null);
-    const mode_cell = ts.surface.readCell(1, 0) orelse return error.ExpectedFilterMode;
-    const hint_cell = ts.surface.readCell(20, 0) orelse return error.ExpectedFilterHint;
+    const mode_cell = ts.surface.readCell(.{
+        .col = 1,
+        .row = 0,
+    }) orelse return error.ExpectedFilterMode;
+    const hint_cell = ts.surface.readCell(.{
+        .col = 20,
+        .row = 0,
+    }) orelse return error.ExpectedFilterHint;
     try std.testing.expect(mode_cell.style.fg.eql(context.theme.color(.accent)));
     try std.testing.expect(mode_cell.style.bold);
     try std.testing.expect(hint_cell.style.fg.eql(context.theme.color(.muted)));
@@ -673,7 +679,10 @@ test "changes file search renders a bounded typed candidate window" {
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "src/alpha.zig") == null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "src/bravo.zig") != null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "src/charlie.zig") != null);
-    const focused = ts.surface.readCell(1, 3) orelse return error.ExpectedFocusedSearchCandidate;
+    const focused = ts.surface.readCell(.{
+        .col = 1,
+        .row = 3,
+    }) orelse return error.ExpectedFocusedSearchCandidate;
     try std.testing.expect(focused.style.fg.eql(palette.color(.prompt)));
     try std.testing.expect(focused.style.bold);
 }
@@ -724,8 +733,8 @@ test "changes file search keeps long ASCII and Unicode input cursor visible" {
     try drawFileSearch(&ts.surface, &state, .default());
     snapshot = try ts.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(snapshot);
-    try ts.expectCellText(12, 0, "末");
-    try ts.expectCellText(14, 0, "尾");
+    try ts.expectCellText(.{ .col = 12, .row = 0 }, "末");
+    try ts.expectCellText(.{ .col = 14, .row = 0 }, "尾");
     try std.testing.expect(ts.screen.cursor_vis);
     try std.testing.expectEqual(@as(u16, 0), ts.screen.cursor.row);
     try std.testing.expect(ts.screen.cursor.col < ts.surface.size().width);
@@ -763,7 +772,7 @@ test "changes file search uses full body when compact sidebar leaves no prompt p
 
         try view(testContext(&page, .default(), width, 6), &ts.surface);
 
-        try ts.expectCellText(1, 0, "F");
+        try ts.expectCellText(.{ .col = 1, .row = 0 }, "F");
         const snapshot = try ts.snapshot(std.testing.allocator);
         defer std.testing.allocator.free(snapshot);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "Find file:") != null);
@@ -787,14 +796,26 @@ test "sidebar renderer owns badges summaries selection styles and horizontal scr
     const selected_row = changes_layout.sidebar_header_rows;
     const summary_row = 0;
     try viewSidebar(testContext(&page, palette, 80, 9), &ts.surface, page.load.state.loaded.loaded);
-    try ts.expectCellText(2, changes_layout.sidebar_header_rows, "A");
-    try ts.expectCellText(2, changes_layout.sidebar_header_rows + 1, "D");
-    try ts.expectCellText(1, summary_row, "2");
-    try ts.expectCellText(1, 1, "F");
-    const active_badge = ts.surface.readCell(2, selected_row) orelse return error.ExpectedActiveBadge;
-    const active_path = ts.surface.readCell(6, selected_row) orelse return error.ExpectedActivePath;
-    const active_trailing = ts.surface.readCell(33, selected_row) orelse return error.ExpectedActiveTrailingCell;
-    const active_summary = ts.surface.readCell(1, summary_row) orelse return error.ExpectedActiveSummary;
+    try ts.expectCellText(.{ .col = 2, .row = changes_layout.sidebar_header_rows }, "A");
+    try ts.expectCellText(.{ .col = 2, .row = changes_layout.sidebar_header_rows + 1 }, "D");
+    try ts.expectCellText(.{ .col = 1, .row = summary_row }, "2");
+    try ts.expectCellText(.{ .col = 1, .row = 1 }, "F");
+    const active_badge = ts.surface.readCell(.{
+        .col = 2,
+        .row = selected_row,
+    }) orelse return error.ExpectedActiveBadge;
+    const active_path = ts.surface.readCell(.{
+        .col = 6,
+        .row = selected_row,
+    }) orelse return error.ExpectedActivePath;
+    const active_trailing = ts.surface.readCell(.{
+        .col = 33,
+        .row = selected_row,
+    }) orelse return error.ExpectedActiveTrailingCell;
+    const active_summary = ts.surface.readCell(.{
+        .col = 1,
+        .row = summary_row,
+    }) orelse return error.ExpectedActiveSummary;
     try std.testing.expect(active_badge.style.fg.eql(palette.color(.success)));
     for ([_]chasen.Cell{ active_badge, active_path, active_trailing }) |cell| {
         try std.testing.expect(cell.style.bg.eql(palette.color(.pane_cursor_bg)));
@@ -808,10 +829,22 @@ test "sidebar renderer owns badges summaries selection styles and horizontal scr
     page.viewer.focus = .diff;
     ts.surface.clearAll();
     try viewSidebar(testContext(&page, palette, 80, 9), &ts.surface, page.load.state.loaded.loaded);
-    const inactive_badge = ts.surface.readCell(2, selected_row) orelse return error.ExpectedInactiveBadge;
-    const inactive_path = ts.surface.readCell(6, selected_row) orelse return error.ExpectedInactivePath;
-    const inactive_trailing = ts.surface.readCell(33, selected_row) orelse return error.ExpectedInactiveTrailingCell;
-    const inactive_summary = ts.surface.readCell(1, summary_row) orelse return error.ExpectedInactiveSummary;
+    const inactive_badge = ts.surface.readCell(.{
+        .col = 2,
+        .row = selected_row,
+    }) orelse return error.ExpectedInactiveBadge;
+    const inactive_path = ts.surface.readCell(.{
+        .col = 6,
+        .row = selected_row,
+    }) orelse return error.ExpectedInactivePath;
+    const inactive_trailing = ts.surface.readCell(.{
+        .col = 33,
+        .row = selected_row,
+    }) orelse return error.ExpectedInactiveTrailingCell;
+    const inactive_summary = ts.surface.readCell(.{
+        .col = 1,
+        .row = summary_row,
+    }) orelse return error.ExpectedInactiveSummary;
     try std.testing.expect(inactive_badge.style.fg.eql(palette.color(.success)));
     for ([_]chasen.Cell{ inactive_badge, inactive_path, inactive_trailing }) |cell| {
         try std.testing.expect(!cell.style.bg.eql(palette.color(.pane_cursor_bg)));
@@ -827,15 +860,21 @@ test "sidebar renderer owns badges summaries selection styles and horizontal scr
     try viewSidebar(testContext(&page, palette, 80, 9), &ts.surface, page.load.state.loaded.loaded);
     // Search enter, no-match, and unavailable terminals all retain mode and
     // therefore let the search candidate presentation own attention.
-    try std.testing.expect(!ts.surface.readCell(6, selected_row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
-    try std.testing.expect(!ts.surface.readCell(33, selected_row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 6,
+        .row = selected_row,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 33,
+        .row = selected_row,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
 
     var search_full: chasen.testing.TestSurface = undefined;
     try search_full.init(80, 9);
     defer search_full.deinit();
     try view(testContext(&page, palette, 80, 9), &search_full.surface);
     const search_separator_col = changes_layout.sidebarWidth(80, page.viewer.sidebar_width);
-    try search_full.expectCellText(search_separator_col + 2, 0, "F");
+    try search_full.expectCellText(.{ .col = search_separator_col + 2, .row = 0 }, "F");
     const search_snapshot = try search_full.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(search_snapshot);
     try std.testing.expect(std.mem.indexOf(u8, search_snapshot, "File list unavailable") != null);
@@ -846,14 +885,20 @@ test "sidebar renderer owns badges summaries selection styles and horizontal scr
     page.file_search.mode = false;
     ts.surface.clearAll();
     try viewSidebar(testContext(&page, palette, 80, 9), &ts.surface, page.load.state.loaded.loaded);
-    try std.testing.expect(ts.surface.readCell(33, selected_row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 33,
+        .row = selected_row,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
 
     var full: chasen.testing.TestSurface = undefined;
     try full.init(80, 9);
     defer full.deinit();
     try view(testContext(&page, palette, 80, 9), &full.surface);
     const separator_col = changes_layout.sidebarWidth(80, page.viewer.sidebar_width);
-    const separator = full.surface.readCell(separator_col, selected_row) orelse return error.ExpectedSidebarSeparator;
+    const separator = full.surface.readCell(.{
+        .col = separator_col,
+        .row = selected_row,
+    }) orelse return error.ExpectedSidebarSeparator;
     try std.testing.expect(separator.style.fg.eql(.default));
     try std.testing.expect(separator.style.dim);
     try std.testing.expect(!separator.style.reverse);
@@ -863,7 +908,7 @@ test "sidebar renderer owns badges summaries selection styles and horizontal scr
     try short.init(12, changes_layout.sidebar_header_rows);
     defer short.deinit();
     try viewSidebar(testContext(&page, palette, 80, 9), &short.surface, page.load.state.loaded.loaded);
-    try short.expectCellText(1, summary_row, "2");
+    try short.expectCellText(.{ .col = 1, .row = summary_row }, "2");
 
     const nodes = [_]file_tree.Node{.{
         .kind = .file,
@@ -888,10 +933,16 @@ test "sidebar renderer owns badges summaries selection styles and horizontal scr
     try narrow.init(24, 8);
     defer narrow.deinit();
     try viewSidebar(testContext(&page, palette, 80, 9), &narrow.surface, page.load.state.loaded.loaded);
-    try narrow.expectCellText(2, changes_layout.sidebar_header_rows, "M");
-    try narrow.expectCellText(4, changes_layout.sidebar_header_rows, "m");
-    try std.testing.expect(narrow.surface.readCell(4, changes_layout.sidebar_header_rows).?.style.bg.eql(palette.color(.pane_cursor_bg)));
-    try std.testing.expect(narrow.surface.readCell(23, changes_layout.sidebar_header_rows).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try narrow.expectCellText(.{ .col = 2, .row = changes_layout.sidebar_header_rows }, "M");
+    try narrow.expectCellText(.{ .col = 4, .row = changes_layout.sidebar_header_rows }, "m");
+    try std.testing.expect(narrow.surface.readCell(.{
+        .col = 4,
+        .row = changes_layout.sidebar_header_rows,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(narrow.surface.readCell(.{
+        .col = 23,
+        .row = changes_layout.sidebar_header_rows,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
     const snapshot = try narrow.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "very_long") != null);
@@ -947,7 +998,7 @@ test "empty status-filter projection keeps repository root as context" {
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "2 files / 0 hunks") != null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "gitframe") != null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "added.zig") == null);
-    try ts.expectCellText(1, changes_layout.sidebar_header_rows, "g");
+    try ts.expectCellText(.{ .col = 1, .row = changes_layout.sidebar_header_rows }, "g");
 }
 
 test "changes markerless root renderer keeps hierarchy and selection styling" {
@@ -980,29 +1031,53 @@ test "changes markerless root renderer keeps hierarchy and selection styling" {
     try drawSidebarRow(&ts.surface, 0, root, true, 0, palette);
     try drawSidebarRow(&ts.surface, 1, directory, true, 0, palette);
 
-    try ts.expectCellText(0, 0, " ");
-    try ts.expectCellText(1, 0, "g");
-    try std.testing.expect(!ts.surface.readCell(1, 0).?.style.reverse);
-    try std.testing.expect(ts.surface.readCell(1, 0).?.style.fg.eql(palette.color(.accent)));
-    try std.testing.expect(ts.surface.readCell(1, 0).?.style.bold);
-    try std.testing.expect(ts.surface.readCell(0, 0).?.style.bg.eql(palette.color(.pane_cursor_bg)));
-    try std.testing.expect(ts.surface.readCell(1, 0).?.style.bg.eql(palette.color(.pane_cursor_bg)));
-    try std.testing.expect(ts.surface.readCell(39, 0).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try ts.expectCellText(.{ .col = 0, .row = 0 }, " ");
+    try ts.expectCellText(.{ .col = 1, .row = 0 }, "g");
+    try std.testing.expect(!ts.surface.readCell(.{ .col = 1, .row = 0 }).?.style.reverse);
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 1,
+        .row = 0,
+    }).?.style.fg.eql(palette.color(.accent)));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 1, .row = 0 }).?.style.bold);
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 0,
+        .row = 0,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 1,
+        .row = 0,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 39,
+        .row = 0,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
     const root_snapshot = try ts.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(root_snapshot);
     try std.testing.expect(std.mem.indexOf(u8, root_snapshot, "+51") == null);
     try std.testing.expect(std.mem.indexOf(u8, root_snapshot, "-25") == null);
-    try ts.expectCellText(2, 1, "▾");
-    try ts.expectCellText(4, 1, "s");
-    try std.testing.expect(ts.surface.readCell(4, 1).?.style.fg.eql(palette.color(.accent)));
-    try std.testing.expect(ts.surface.readCell(4, 1).?.style.bold);
-    try std.testing.expect(ts.surface.readCell(39, 1).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try ts.expectCellText(.{ .col = 2, .row = 1 }, "▾");
+    try ts.expectCellText(.{ .col = 4, .row = 1 }, "s");
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 4,
+        .row = 1,
+    }).?.style.fg.eql(palette.color(.accent)));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 4, .row = 1 }).?.style.bold);
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 39,
+        .row = 1,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
 
     ts.surface.clearAll();
     try drawSidebarRow(&ts.surface, 0, root, false, 0, palette);
-    try ts.expectCellText(0, 0, " ");
-    const retained_root = ts.surface.readCell(1, 0) orelse return error.ExpectedRetainedRoot;
-    const retained_trailing = ts.surface.readCell(39, 0) orelse return error.ExpectedRetainedRootTrailingCell;
+    try ts.expectCellText(.{ .col = 0, .row = 0 }, " ");
+    const retained_root = ts.surface.readCell(.{
+        .col = 1,
+        .row = 0,
+    }) orelse return error.ExpectedRetainedRoot;
+    const retained_trailing = ts.surface.readCell(.{
+        .col = 39,
+        .row = 0,
+    }) orelse return error.ExpectedRetainedRootTrailingCell;
     try std.testing.expect(retained_root.style.bold);
     try std.testing.expect(retained_root.style.fg.eql(palette.color(.accent)));
     try std.testing.expect(!retained_root.style.dim);
@@ -1029,8 +1104,8 @@ test "changes markerless root renderer uses full width for scrolling and clippin
     try scrolled.init(40, 1);
     defer scrolled.deinit();
     try drawSidebarRow(&scrolled.surface, 0, root, true, 1, palette);
-    try scrolled.expectCellText(0, 0, " ");
-    try scrolled.expectCellText(1, 0, "0");
+    try scrolled.expectCellText(.{ .col = 0, .row = 0 }, " ");
+    try scrolled.expectCellText(.{ .col = 1, .row = 0 }, "0");
     const scrolled_snapshot = try scrolled.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(scrolled_snapshot);
     try std.testing.expect(std.mem.indexOf(u8, scrolled_snapshot, "+68") == null);
@@ -1040,10 +1115,10 @@ test "changes markerless root renderer uses full width for scrolling and clippin
     try narrow.init(20, 1);
     defer narrow.deinit();
     try drawSidebarRow(&narrow.surface, 0, root, true, 0, palette);
-    try narrow.expectCellText(0, 0, " ");
-    try narrow.expectCellText(1, 0, "0");
-    try narrow.expectCellText(18, 0, "h");
-    try narrow.expectCellText(19, 0, "…");
+    try narrow.expectCellText(.{ .col = 0, .row = 0 }, " ");
+    try narrow.expectCellText(.{ .col = 1, .row = 0 }, "0");
+    try narrow.expectCellText(.{ .col = 18, .row = 0 }, "h");
+    try narrow.expectCellText(.{ .col = 19, .row = 0 }, "…");
     const snapshot = try narrow.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "+68") == null);
@@ -1086,13 +1161,19 @@ test "sidebar cursor background composes reviewed status mode and path semantics
         .{ .col = 6, .role = .prompt },
     };
     for (points) |point| {
-        const cell = active.surface.readCell(point.col, 0) orelse return error.ExpectedActiveSemanticCell;
+        const cell = active.surface.readCell(.{
+            .col = point.col,
+            .row = 0,
+        }) orelse return error.ExpectedActiveSemanticCell;
         try std.testing.expect(cell.style.fg.eql(palette.color(point.role)));
         try std.testing.expect(cell.style.bg.eql(palette.color(.pane_cursor_bg)));
         try std.testing.expect(!cell.style.dim);
         try std.testing.expect(!cell.style.reverse);
     }
-    const active_trailing = active.surface.readCell(39, 0) orelse return error.ExpectedActiveTrailingCell;
+    const active_trailing = active.surface.readCell(.{
+        .col = 39,
+        .row = 0,
+    }) orelse return error.ExpectedActiveTrailingCell;
     try std.testing.expect(active_trailing.style.fg.eql(palette.color(.prompt)));
     try std.testing.expect(active_trailing.style.bg.eql(palette.color(.pane_cursor_bg)));
 
@@ -1101,13 +1182,19 @@ test "sidebar cursor background composes reviewed status mode and path semantics
     defer inactive.deinit();
     try drawSidebarRow(&inactive.surface, 0, row, false, 0, palette);
     for (points) |point| {
-        const cell = inactive.surface.readCell(point.col, 0) orelse return error.ExpectedInactiveSemanticCell;
+        const cell = inactive.surface.readCell(.{
+            .col = point.col,
+            .row = 0,
+        }) orelse return error.ExpectedInactiveSemanticCell;
         try std.testing.expect(cell.style.fg.eql(palette.color(point.role)));
         try std.testing.expect(!cell.style.bg.eql(palette.color(.pane_cursor_bg)));
         try std.testing.expect(!cell.style.dim);
         try std.testing.expect(!cell.style.reverse);
     }
-    const inactive_trailing = inactive.surface.readCell(39, 0) orelse return error.ExpectedInactiveTrailingCell;
+    const inactive_trailing = inactive.surface.readCell(.{
+        .col = 39,
+        .row = 0,
+    }) orelse return error.ExpectedInactiveTrailingCell;
     try std.testing.expect(!inactive_trailing.style.bg.eql(palette.color(.pane_cursor_bg)));
     try std.testing.expect(!inactive_trailing.style.dim);
     try std.testing.expect(!inactive_trailing.style.reverse);
@@ -1177,28 +1264,46 @@ test "diff renderer owns header search marker gutter and input presentation" {
     defer ts.deinit();
 
     try viewDiffPane(testContext(&page, palette, 90, 11), &ts.surface, page.load.state.loaded.loaded);
-    try ts.expectCellText(0, 1, "─");
-    try std.testing.expect(ts.surface.readCell(0, 1).?.style.fg.eql(.default));
-    try std.testing.expect(ts.surface.readCell(0, 1).?.style.dim);
+    try ts.expectCellText(.{ .col = 0, .row = 1 }, "─");
+    try std.testing.expect(ts.surface.readCell(.{ .col = 0, .row = 1 }).?.style.fg.eql(.default));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 0, .row = 1 }).?.style.dim);
 
     page.viewer.focus = .sidebar;
     ts.surface.clear(.{ .col = 0, .row = 0, .width = 90, .height = 10 });
     try viewDiffPane(testContext(&page, palette, 90, 11), &ts.surface, page.load.state.loaded.loaded);
-    try std.testing.expect(ts.surface.readCell(0, 1).?.style.fg.eql(.default));
-    try std.testing.expect(!ts.surface.readCell(1, changes_layout.diff_body_start_row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
-    try std.testing.expect(!ts.surface.readCell(89, changes_layout.diff_body_start_row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(ts.surface.readCell(.{ .col = 0, .row = 1 }).?.style.fg.eql(.default));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 1,
+        .row = changes_layout.diff_body_start_row,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 89,
+        .row = changes_layout.diff_body_start_row,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
 
     page.viewer.focus = .diff;
     page.search.match_offset = 0;
     ts.surface.clear(.{ .col = 0, .row = 0, .width = 90, .height = 10 });
     try viewDiffPane(testContext(&page, palette, 90, 11), &ts.surface, page.load.state.loaded.loaded);
-    try ts.expectCellText(0, changes_layout.diff_body_start_row, "»");
-    try ts.expectCellText(1, changes_layout.diff_body_start_row, "▌");
-    try ts.expectCellText(2, changes_layout.diff_body_start_row, "┏");
-    try std.testing.expect(!ts.surface.readCell(0, changes_layout.diff_body_start_row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
-    try std.testing.expect(ts.surface.readCell(1, changes_layout.diff_body_start_row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
-    try std.testing.expect(ts.surface.readCell(2, changes_layout.diff_body_start_row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
-    try std.testing.expect(ts.surface.readCell(89, changes_layout.diff_body_start_row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try ts.expectCellText(.{ .col = 0, .row = changes_layout.diff_body_start_row }, "»");
+    try ts.expectCellText(.{ .col = 1, .row = changes_layout.diff_body_start_row }, "▌");
+    try ts.expectCellText(.{ .col = 2, .row = changes_layout.diff_body_start_row }, "┏");
+    try std.testing.expect(!ts.surface.readCell(.{
+        .col = 0,
+        .row = changes_layout.diff_body_start_row,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 1,
+        .row = changes_layout.diff_body_start_row,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 2,
+        .row = changes_layout.diff_body_start_row,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = 89,
+        .row = changes_layout.diff_body_start_row,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
 
     page.search.match_offset = null;
     page.viewer.display_mode = .side_by_side;
@@ -1214,9 +1319,9 @@ test "diff renderer owns header search marker gutter and input presentation" {
     try page.search.input.insertSlice("missing");
     ts.surface.clear(.{ .col = 0, .row = 0, .width = 90, .height = 10 });
     try viewDiffPane(testContext(&page, palette, 90, 11), &ts.surface, page.load.state.loaded.loaded);
-    try ts.expectCellText(1, 1, "s");
-    try ts.expectCellText(9, 1, "m");
-    try ts.expectCellText(16, 1, " ");
+    try ts.expectCellText(.{ .col = 1, .row = 1 }, "s");
+    try ts.expectCellText(.{ .col = 9, .row = 1 }, "m");
+    try ts.expectCellText(.{ .col = 16, .row = 1 }, " ");
     const search_snapshot = try ts.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(search_snapshot);
     try std.testing.expect(std.mem.indexOf(u8, search_snapshot, "(u: toggle)") == null);
@@ -1271,8 +1376,14 @@ test "status-only header keeps semantic statistics and metadata when inactive" {
         .{ .col = removed_col, .role = .danger, .bold = true },
     };
     for (points) |point| {
-        const active_cell = active.surface.readCell(point.col, 0) orelse return error.ExpectedActiveStatusHeaderCell;
-        const inactive_cell = inactive.surface.readCell(point.col, 0) orelse return error.ExpectedInactiveStatusHeaderCell;
+        const active_cell = active.surface.readCell(.{
+            .col = point.col,
+            .row = 0,
+        }) orelse return error.ExpectedActiveStatusHeaderCell;
+        const inactive_cell = inactive.surface.readCell(.{
+            .col = point.col,
+            .row = 0,
+        }) orelse return error.ExpectedInactiveStatusHeaderCell;
         try std.testing.expect(active_cell.style.fg.eql(palette.color(point.role)));
         try std.testing.expect(inactive_cell.style.fg.eql(palette.color(point.role)));
         try std.testing.expectEqual(point.bold, active_cell.style.bold);
@@ -1281,8 +1392,14 @@ test "status-only header keeps semantic statistics and metadata when inactive" {
         try std.testing.expect(!inactive_cell.style.dim);
     }
 
-    const active_body = active.surface.readCell(0, 2) orelse return error.ExpectedActiveStatusBodyCell;
-    const inactive_body = inactive.surface.readCell(0, 2) orelse return error.ExpectedInactiveStatusBodyCell;
+    const active_body = active.surface.readCell(.{
+        .col = 0,
+        .row = 2,
+    }) orelse return error.ExpectedActiveStatusBodyCell;
+    const inactive_body = inactive.surface.readCell(.{
+        .col = 0,
+        .row = 2,
+    }) orelse return error.ExpectedInactiveStatusBodyCell;
     try std.testing.expect(!active_body.style.dim);
     try std.testing.expect(!inactive_body.style.dim);
 }
@@ -1323,7 +1440,10 @@ test "inactive status-only pending and inert diff path headers keep semantic int
     status_context.repo_root = "/repo";
     status_context.navigation.repo_root = "/repo";
     try viewDiffPane(status_context, &status_only.surface, page.load.state.loaded.loaded);
-    const status_path = status_only.surface.readCell(1, 0) orelse return error.ExpectedStatusOnlyPath;
+    const status_path = status_only.surface.readCell(.{
+        .col = 1,
+        .row = 0,
+    }) orelse return error.ExpectedStatusOnlyPath;
     try std.testing.expect(status_path.style.fg.eql(palette.color(.accent)));
     try std.testing.expect(status_path.style.bold);
     try std.testing.expect(!status_path.style.dim);
@@ -1344,7 +1464,10 @@ test "inactive status-only pending and inert diff path headers keep semantic int
     try pending.init(40, 6);
     defer pending.deinit();
     try viewDiffPane(status_context, &pending.surface, page.load.state.loaded.loaded);
-    const pending_path = pending.surface.readCell(1, 0) orelse return error.ExpectedPendingPath;
+    const pending_path = pending.surface.readCell(.{
+        .col = 1,
+        .row = 0,
+    }) orelse return error.ExpectedPendingPath;
     try std.testing.expect(pending_path.style.fg.eql(palette.color(.accent)));
     try std.testing.expect(pending_path.style.bold);
     try std.testing.expect(!pending_path.style.dim);
@@ -1360,7 +1483,10 @@ test "inactive status-only pending and inert diff path headers keep semantic int
     defer inert.deinit();
     const inert_context = testContext(&page, palette, 40, 7);
     try viewDiffPane(inert_context, &inert.surface, page.load.state.loaded.loaded);
-    const inert_path = inert.surface.readCell(1, 0) orelse return error.ExpectedInertPath;
+    const inert_path = inert.surface.readCell(.{
+        .col = 1,
+        .row = 0,
+    }) orelse return error.ExpectedInertPath;
     try std.testing.expect(inert_path.style.fg.eql(palette.color(.accent)));
     try std.testing.expect(inert_path.style.bold);
     try std.testing.expect(!inert_path.style.dim);
@@ -1387,7 +1513,7 @@ test "reviewed sidebar marker and visible search marker are Changes view concern
     defer ts.deinit();
     const ctx = testContext(&page, .default(), 80, 9);
     try viewSidebar(ctx, &ts.surface, page.load.state.loaded.loaded);
-    try ts.expectCellText(1, changes_layout.sidebar_header_rows, "✓");
+    try ts.expectCellText(.{ .col = 1, .row = changes_layout.sidebar_header_rows }, "✓");
     drawSearchMatchMarker(ctx, &ts.surface);
-    try ts.expectCellText(0, changes_layout.diff_body_start_row + 1, "»");
+    try ts.expectCellText(.{ .col = 0, .row = changes_layout.diff_body_start_row + 1 }, "»");
 }

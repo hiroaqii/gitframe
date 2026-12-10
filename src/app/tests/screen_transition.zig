@@ -128,34 +128,50 @@ test "screen transition rendering masks glyphs and styled blanks then restores e
     try surface.init(20, 4);
     defer surface.deinit();
     const style: chasen.TextStyle = .{ .bold = true, .bg = .{ .rgb = .{ 0x17, 0x33, 0x21 } } };
-    _ = surface.surface.borrowTextAt(0, 3, "日本語 text", style);
-    surface.surface.writeCell(12, 3, .{ .char = .{ .grapheme = "語", .width = 0 }, .style = style });
-    surface.surface.writeCell(15, 3, .{ .style = style });
+    _ = surface.surface.borrowTextAt(.{ .col = 0, .row = 3 }, "日本語 text", style);
+    surface.surface.writeCellBorrowed(
+        .{ .col = 12, .row = 3 },
+        .{ .char = .{ .grapheme = "語", .width = 0 }, .style = style },
+    );
+    surface.surface.writeCellBorrowed(.{ .col = 15, .row = 3 }, .{ .style = style });
     var original: [20]chasen.Cell = undefined;
-    for (&original, 0..) |*cell, col| cell.* = surface.surface.readCell(@intCast(col), 3).?;
+    for (&original, 0..) |*cell, col| {
+        cell.* = surface.surface.readCell(.{
+            .col = @intCast(col),
+            .row = 3,
+        }).?;
+    }
     transition.apply(&surface.surface, 1);
     for ([_]u16{ 0, 1, 2, 3, 4, 5, 12, 13, 15 }) |col| {
-        try std.testing.expectEqualStrings(" ", surface.cellText(col, 3));
-        try std.testing.expect(surface.surface.readCell(col, 3).?.style.bg.eql(.default));
+        try std.testing.expectEqualStrings(" ", surface.cellText(.{ .col = col, .row = 3 }));
+        try std.testing.expect(surface.surface.readCell(.{
+            .col = col,
+            .row = 3,
+        }).?.style.bg.eql(.default));
     }
     // Each view paints the destination afresh; cancellation and the last frame
     // therefore recover both glyphs and style without storing a snapshot.
-    for (original, 0..) |cell, col| surface.surface.writeCell(@intCast(col), 3, cell);
+    for (original, 0..) |cell, col| {
+        surface.surface.writeCellBorrowed(
+            .{ .col = @intCast(col), .row = 3 },
+            cell,
+        );
+    }
     transition.apply(&surface.surface, 84);
     for (original, 0..) |cell, col| {
-        const restored = surface.surface.readCell(@intCast(col), 3).?;
+        const restored = surface.surface.readCell(.{ .col = @intCast(col), .row = 3 }).?;
         try std.testing.expectEqualStrings(cell.char.grapheme, restored.char.grapheme);
         try std.testing.expectEqualDeep(cell.style, restored.style);
         try std.testing.expectEqual(cell.char.width, restored.char.width);
     }
     transition.apply(&surface.surface, 30);
     for (0..20) |col| {
-        const cell = surface.surface.readCell(@intCast(col), 3).?;
+        const cell = surface.surface.readCell(.{ .col = @intCast(col), .row = 3 }).?;
         if (!cell.isBlank() and !std.mem.eql(u8, cell.char.grapheme, "語") and
             !std.mem.eql(u8, cell.char.grapheme, "日") and !std.mem.eql(u8, cell.char.grapheme, "本"))
             try std.testing.expectEqual(@as(u16, 1), cell.char.width);
     }
-    try std.testing.expect(surface.surface.readCell(19, 3).?.isBlank());
+    try std.testing.expect(surface.surface.readCell(.{ .col = 19, .row = 3 }).?.isBlank());
 }
 
 test "screen transition release and movement keep the effect and disabled ignores frames" {

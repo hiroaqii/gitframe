@@ -300,8 +300,7 @@ fn viewPageBar(
     const rule_style = pageBarRuleStyle(palette);
     for (0..surface.size().width) |col| {
         _ = surface.borrowTextAt(
-            @intCast(col),
-            shell_layout.page_bar_rule_row,
+            .{ .col = @intCast(col), .row = shell_layout.page_bar_rule_row },
             "─",
             rule_style,
         );
@@ -936,14 +935,26 @@ fn viewRepoPicker(app: Context, surface: *chasen.Surface) !void {
     const size = content.size();
 
     switch (app.repo_picker.input_mode) {
-        .list => _ = content.borrowTextAt(0, 0, "Repository list", app.theme.boldStyle(.prompt)),
+        .list => _ = content.borrowTextAt(
+            .{ .col = 0, .row = 0 },
+            "Repository list",
+            app.theme.boldStyle(.prompt),
+        ),
         .filter => {
-            _ = content.borrowTextAt(0, 0, "Filter: ", app.theme.boldStyle(.prompt));
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 0 },
+                "Filter: ",
+                app.theme.boldStyle(.prompt),
+            );
             try drawCommitInputLine(&content, repo_picker_filter_input_col, 0, app.repo_picker.list.input.slice(), app.repo_picker.list.input.cursor, app.theme.style(.prompt));
             view_primitives.showInputCursor(&content, repo_picker_filter_input_col, 0, app.repo_picker.list.input.slice(), app.repo_picker.list.input.cursor);
         },
         .path_input => {
-            _ = content.borrowTextAt(0, 0, "Repo path: ", app.theme.boldStyle(.prompt));
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 0 },
+                "Repo path: ",
+                app.theme.boldStyle(.prompt),
+            );
             try drawCommitInputLine(&content, repo_picker_path_input_col, 0, app.repo_picker.path_input.slice(), app.repo_picker.path_input.cursor, app.theme.style(.prompt));
             view_primitives.showInputCursor(&content, repo_picker_path_input_col, 0, app.repo_picker.path_input.slice(), app.repo_picker.path_input.cursor);
         },
@@ -952,7 +963,11 @@ fn viewRepoPicker(app: Context, surface: *chasen.Surface) !void {
     const has_path_status = app.repo_picker.path_pending or app.repo_picker.path_error != null;
     if (size.height > 1 and has_path_status) {
         if (app.repo_picker.path_pending) {
-            _ = content.borrowTextAt(0, 1, "checking path...", app.theme.style(.muted));
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 1 },
+                "checking path...",
+                app.theme.style(.muted),
+            );
         } else if (app.repo_picker.path_error) |err| {
             try draw.copyClippedTextAt(&content, 0, 1, err.message(), app.theme.style(.danger));
         }
@@ -985,7 +1000,11 @@ fn viewRepoPicker(app: Context, surface: *chasen.Surface) !void {
                 "No matching repositories."
             else
                 "No recent repositories yet.";
-            _ = content.borrowTextAt(2, layout.list_start_row, empty_text, app.theme.style(.muted));
+            _ = content.borrowTextAt(
+                .{ .col = 2, .row = layout.list_start_row },
+                empty_text,
+                app.theme.style(.muted),
+            );
         }
         return;
     }
@@ -1020,8 +1039,8 @@ fn viewRepoPicker(app: Context, surface: *chasen.Surface) !void {
             .{ .dim = !list_active };
         const marker = if (focused_row) ">" else " ";
         const active_marker = if (active) "*" else " ";
-        _ = content.borrowTextAt(0, row, marker, style);
-        _ = content.borrowTextAt(2, row, active_marker, style);
+        _ = content.borrowTextAt(.{ .col = 0, .row = row }, marker, style);
+        _ = content.borrowTextAt(.{ .col = 2, .row = row }, active_marker, style);
         var label_area = content.child(.{
             .col = repo_picker_list_label_col,
             .row = row,
@@ -1121,8 +1140,8 @@ fn viewCommitPanel(app: Context, surface: *chasen.Surface) !void {
     if (size.height > 2 and 2 < field_limit_row) {
         const active = app.commit_panel.active_field == .subject;
         const label_style: chasen.TextStyle = commitFieldLabelStyle(app, active);
-        _ = content.borrowTextAt(0, 2, if (active) ">" else " ", label_style);
-        _ = content.borrowTextAt(2, 2, "Subject:", label_style);
+        _ = content.borrowTextAt(.{ .col = 0, .row = 2 }, if (active) ">" else " ", label_style);
+        _ = content.borrowTextAt(.{ .col = 2, .row = 2 }, "Subject:", label_style);
         try drawCommitCounter(&content, 2, app.commit_panel.subjectCharCount(), app_commit_panel.max_subject_chars, app.theme);
         const input_col: u16 = @min(2, size.width);
         if (size.height > 3 and 3 < field_limit_row and size.width > input_col) {
@@ -1136,8 +1155,8 @@ fn viewCommitPanel(app: Context, surface: *chasen.Surface) !void {
     if (size.height > 5 and 5 < field_limit_row) {
         const active = app.commit_panel.active_field == .body;
         const label_style: chasen.TextStyle = commitFieldLabelStyle(app, active);
-        _ = content.borrowTextAt(0, 5, if (active) ">" else " ", label_style);
-        _ = content.borrowTextAt(2, 5, "Body:", label_style);
+        _ = content.borrowTextAt(.{ .col = 0, .row = 5 }, if (active) ">" else " ", label_style);
+        _ = content.borrowTextAt(.{ .col = 2, .row = 5 }, "Body:", label_style);
         try drawCommitCounter(&content, 5, app.commit_panel.bodyCharCount(), null, app.theme);
     }
 
@@ -1314,15 +1333,43 @@ fn viewStashes(app: Context, surface: *chasen.Surface) !void {
         var worktree_body = content.child(.{ .col = 0, .row = 6, .width = size.width, .height = @min(3, size.height -| 6) });
         _ = drawWrappedTextScrolled(&worktree_body, worktree, 0, app.theme.style(.muted));
         if (dropping) {
-            _ = content.borrowTextAt(0, 9, "Delete the saved changes in this stash?", app.theme.boldStyle(.danger));
-            _ = content.borrowTextAt(0, 10, "This removes the saved entry from the repository's stash list.", app.theme.style(.muted));
-            _ = content.borrowTextAt(0, 12, "Current worktree changes will not be applied or discarded.", app.theme.style(.muted));
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 9 },
+                "Delete the saved changes in this stash?",
+                app.theme.boldStyle(.danger),
+            );
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 10 },
+                "This removes the saved entry from the repository's stash list.",
+                app.theme.style(.muted),
+            );
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 12 },
+                "Current worktree changes will not be applied or discarded.",
+                app.theme.style(.muted),
+            );
         } else {
-            _ = content.borrowTextAt(0, 9, "The stash will be retained.", app.theme.style(.accent));
-            _ = content.borrowTextAt(0, 10, "Staged / unstaged classification will not be restored.", app.theme.style(.muted));
-            _ = content.borrowTextAt(0, 12, "Conflicts may leave changes to resolve in this worktree.", app.theme.style(.muted));
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 9 },
+                "The stash will be retained.",
+                app.theme.style(.accent),
+            );
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 10 },
+                "Staged / unstaged classification will not be restored.",
+                app.theme.style(.muted),
+            );
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 12 },
+                "Conflicts may leave changes to resolve in this worktree.",
+                app.theme.style(.muted),
+            );
         }
-        _ = content.borrowTextAt(0, size.height -| 1, if (dropping) "Enter: drop   Esc/q: back" else "Enter: apply   Esc/q: back", app.theme.style(.accent));
+        _ = content.borrowTextAt(
+            .{ .col = 0, .row = size.height -| 1 },
+            if (dropping) "Enter: drop   Esc/q: back" else "Enter: apply   Esc/q: back",
+            app.theme.style(.accent),
+        );
         return;
     }
     const destination = if (app.stash_target) |target| target.branch orelse (std.fmt.bufPrint(&branch_buffer, "detached@{s}", .{target.oid[0..@min(12, target.oid.len)]}) catch "detached") else "unavailable; reload before applying";
@@ -1330,15 +1377,27 @@ fn viewStashes(app: Context, surface: *chasen.Surface) !void {
     try draw.copyClippedTextAt(&content, 0, 0, header, app.theme.boldStyle(.accent));
     if (catalog.notice) |notice| try draw.copyClippedTextAt(&content, 0, 1, notice, app.theme.style(.danger));
     if (catalog.pending != null) {
-        _ = content.borrowTextAt(0, 3, "Loading stashes...", app.theme.style(.muted));
+        _ = content.borrowTextAt(
+            .{ .col = 0, .row = 3 },
+            "Loading stashes...",
+            app.theme.style(.muted),
+        );
     } else switch (catalog.result) {
         .empty => {},
         .failed, .failed_static => |detail| {
             try draw.copyClippedTextAt(&content, 0, 3, try stashDisplay(allocator, detail), app.theme.style(.danger));
-            _ = content.borrowTextAt(0, 5, "Close and reopen Stashes to retry.", app.theme.style(.muted));
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 5 },
+                "Close and reopen Stashes to retry.",
+                app.theme.style(.muted),
+            );
         },
         .loaded => |loaded| if (loaded.entries.len == 0) {
-            _ = content.borrowTextAt(0, 3, "No stashes", app.theme.style(.muted));
+            _ = content.borrowTextAt(
+                .{ .col = 0, .row = 3 },
+                "No stashes",
+                app.theme.style(.muted),
+            );
         } else {
             const columns = [_]ui.ColumnList.Column{
                 .{ .header = "Stash", .width = .{ .fixed = 12 } },
@@ -1362,7 +1421,11 @@ fn viewStashes(app: Context, surface: *chasen.Surface) !void {
             list.view(&body, .{ .show_header = true, .row_style = app.theme.style(.muted), .focused_style = app.theme.boldStyle(.accent), .marker_style = app.theme.style(.accent), .header_style = app.theme.boldStyle(.prompt), .show_cursor = false });
         },
     }
-    _ = content.borrowTextAt(0, size.height -| 1, "Space: apply   d: drop   j/k/↑/↓: select   g: first   Esc/q: close", app.theme.style(.accent));
+    _ = content.borrowTextAt(
+        .{ .col = 0, .row = size.height -| 1 },
+        "Space: apply   d: drop   j/k/↑/↓: select   g: first   Esc/q: close",
+        app.theme.style(.accent),
+    );
 }
 
 fn viewCreateStash(app: Context, surface: *chasen.Surface) !void {
@@ -1387,7 +1450,11 @@ fn viewCreateStash(app: Context, surface: *chasen.Surface) !void {
     const target = app.stash_target;
     const target_matches = if (target) |value| dialog.snapshot.matchesTarget(value.branch, value.oid) else false;
     const has_staged = target_matches and target.?.has_staged;
-    _ = content.borrowTextAt(0, 2, if (dialog.focus == .scope) "> Scope" else "  Scope", app.theme.boldStyle(.prompt));
+    _ = content.borrowTextAt(
+        .{ .col = 0, .row = 2 },
+        if (dialog.focus == .scope) "> Scope" else "  Scope",
+        app.theme.boldStyle(.prompt),
+    );
     const all_radio = ui.Radio.init(.{ .selected = dialog.scope == .all, .label = "All changes" });
     var all_surface = content.child(.{ .col = 2, .row = 3, .width = size.width -| 2, .height = 1 });
     all_radio.view(&all_surface, .{
@@ -1396,7 +1463,11 @@ fn viewCreateStash(app: Context, surface: *chasen.Surface) !void {
         .label_style = app.theme.style(.accent),
         .show_cursor = false,
     });
-    _ = content.borrowTextAt(4, 4, "Tracked + untracked; ignored files stay", app.theme.style(.muted));
+    _ = content.borrowTextAt(
+        .{ .col = 4, .row = 4 },
+        "Tracked + untracked; ignored files stay",
+        app.theme.style(.muted),
+    );
     const staged_radio = ui.Radio.init(.{
         .selected = has_staged and dialog.scope == .staged,
         .label = if (has_staged) "Staged changes only" else "Staged changes only (unavailable)",
@@ -1409,7 +1480,11 @@ fn viewCreateStash(app: Context, surface: *chasen.Surface) !void {
         .label_style = staged_style,
         .show_cursor = false,
     });
-    _ = content.borrowTextAt(4, 6, "Only staged changes; unstaged + untracked stay", app.theme.style(.muted));
+    _ = content.borrowTextAt(
+        .{ .col = 4, .row = 6 },
+        "Only staged changes; unstaged + untracked stay",
+        app.theme.style(.muted),
+    );
     if (size.height > 8) {
         var field_surface = content.child(.{ .col = 0, .row = 8, .width = size.width, .height = @min(2, size.height - 8) });
         const field = ui.FormField.init(.{ .label = if (dialog.focus == .message) "> Message (optional)" else "  Message (optional)" });
@@ -1419,8 +1494,24 @@ fn viewCreateStash(app: Context, surface: *chasen.Surface) !void {
         dialog.message.view(&input_surface, .{ .style = app.theme.style(.accent), .placeholder_style = app.theme.style(.muted), .show_cursor = dialog.focus == .message });
     }
     const available = target_matches and (if (dialog.scope == .all) target.?.has_all else has_staged);
-    _ = content.borrowTextAt(0, 11, if (!target_matches) "Target changed or unavailable; cancel and reload" else if (!available) "No changes in selected scope" else "Saved changes are not restored automatically", app.theme.style(if (available) .muted else .danger));
-    _ = content.borrowTextAt(0, 12, if (available) "Enter: create   Tab: field   \xe2\x86\x91/\xe2\x86\x93: scope   Esc: cancel" else "Tab: field   \xe2\x86\x91/\xe2\x86\x93: scope   Esc: cancel", app.theme.style(.accent));
+    _ = content.borrowTextAt(
+        .{ .col = 0, .row = 11 },
+        if (!target_matches)
+            "Target changed or unavailable; cancel and reload"
+        else if (!available)
+            "No changes in selected scope"
+        else
+            "Saved changes are not restored automatically",
+        app.theme.style(if (available) .muted else .danger),
+    );
+    _ = content.borrowTextAt(
+        .{ .col = 0, .row = 12 },
+        if (available)
+            "Enter: create   Tab: field   \xe2\x86\x91/\xe2\x86\x93: scope   Esc: cancel"
+        else
+            "Tab: field   \xe2\x86\x91/\xe2\x86\x93: scope   Esc: cancel",
+        app.theme.style(.accent),
+    );
 }
 
 fn viewPushConfirmation(app: Context, surface: *chasen.Surface) !void {
@@ -1829,7 +1920,7 @@ fn drawWrappedLine(surface: *chasen.Surface, line: []const u8, logical_row: usiz
     const size = surface.size();
     if (logical_row < scroll) return false;
     if (drawn_rows.* >= @as(usize, size.height)) return true;
-    _ = surface.borrowTextAt(0, @intCast(drawn_rows.*), line, style);
+    _ = surface.borrowTextAt(.{ .col = 0, .row = @intCast(drawn_rows.*) }, line, style);
     drawn_rows.* += 1;
     return drawn_rows.* >= @as(usize, size.height);
 }
@@ -2079,7 +2170,7 @@ fn fillModalDialog(frame: ui.Modal.Frame) void {
     // Keep the normal screen visible outside the dialog while still making the
     // dialog itself an opaque surface, so diff text never bleeds into modal UI.
     var dialog = frame.dialogSurface();
-    dialog.fillAll(.{
+    dialog.fillAllBorrowed(.{
         .char = .{ .grapheme = " ", .width = 1 },
         .style = .{},
     });
@@ -2346,7 +2437,11 @@ fn drawHelpScrollIndicator(surface: *chasen.Surface, scroll: usize, visible_rows
     const clipped = chasen.text.clipToWidth(text, surface.size().width);
     const text_width = chasen.text.displayWidth(clipped);
     const col: u16 = if (surface.size().width > text_width) surface.size().width - text_width else 0;
-    _ = try surface.copyTextAt(col, surface.size().height - 1, clipped, palette.style(.muted));
+    _ = try surface.textAt(
+        .{ .col = col, .row = surface.size().height - 1 },
+        clipped,
+        palette.style(.muted),
+    );
 }
 
 test "footer segment fit includes left inset" {
@@ -2970,14 +3065,17 @@ test "compact page bar keeps only the active label and draws a rule when availab
     defer std.testing.allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, " Compare ") != null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, " Changes ") == null);
-    try two_rows.expectCellText(0, shell_layout.page_bar_rule_row, "─");
+    try two_rows.expectCellText(.{ .col = 0, .row = shell_layout.page_bar_rule_row }, "─");
 
     var one_row: chasen.testing.TestSurface = undefined;
     try one_row.init(120, 1);
     defer one_row.deinit();
     viewPageBar(.compare, true, .{}, .default(), &one_row.surface);
-    try one_row.expectCellText(2, shell_layout.page_bar_label_row, "C");
-    try std.testing.expect(one_row.surface.readCell(0, shell_layout.page_bar_rule_row) == null);
+    try one_row.expectCellText(.{ .col = 2, .row = shell_layout.page_bar_label_row }, "C");
+    try std.testing.expect(one_row.surface.readCell(.{
+        .col = 0,
+        .row = shell_layout.page_bar_rule_row,
+    }) == null);
 }
 
 test "page bar renders repository context after tabs and omits it in compact mode" {
@@ -2995,7 +3093,7 @@ test "page bar renders repository context after tabs and omits it in compact mod
     defer std.testing.allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, " Config ") == null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "HEAD feature/page-header ↑2") != null);
-    try wide.expectCellText(119, shell_layout.page_bar_label_row, " ");
+    try wide.expectCellText(.{ .col = 119, .row = shell_layout.page_bar_label_row }, " ");
     try std.testing.expect(page.tabAtColumn(wide.surface.size().width, page.tabExtent() + 1) == null);
 
     var compact: chasen.testing.TestSurface = undefined;
@@ -3037,11 +3135,17 @@ test "page bar shows remote actions alongside loaded Changes diff totals" {
     }, palette, &ts.surface);
 
     const stats_col = ts.surface.size().width - 1 - chasen.text.displayWidth("+39 -710");
-    try ts.expectCellText(stats_col, shell_layout.page_bar_label_row, "+");
-    try ts.expectCellText(stats_col + 4, shell_layout.page_bar_label_row, "-");
-    try ts.expectCellText(119, shell_layout.page_bar_label_row, " ");
-    const added = ts.surface.readCell(stats_col, shell_layout.page_bar_label_row) orelse return error.ExpectedAddedStats;
-    const removed = ts.surface.readCell(stats_col + 4, shell_layout.page_bar_label_row) orelse return error.ExpectedRemovedStats;
+    try ts.expectCellText(.{ .col = stats_col, .row = shell_layout.page_bar_label_row }, "+");
+    try ts.expectCellText(.{ .col = stats_col + 4, .row = shell_layout.page_bar_label_row }, "-");
+    try ts.expectCellText(.{ .col = 119, .row = shell_layout.page_bar_label_row }, " ");
+    const added = ts.surface.readCell(.{
+        .col = stats_col,
+        .row = shell_layout.page_bar_label_row,
+    }) orelse return error.ExpectedAddedStats;
+    const removed = ts.surface.readCell(.{
+        .col = stats_col + 4,
+        .row = shell_layout.page_bar_label_row,
+    }) orelse return error.ExpectedRemovedStats;
     try std.testing.expect(added.style.fg.eql(palette.color(.success)));
     try std.testing.expect(added.style.bold);
     try std.testing.expect(removed.style.fg.eql(palette.color(.danger)));
@@ -3097,9 +3201,12 @@ test "page bar shows remote actions without diff totals" {
 
     const action_text = "(P: push / U: pull)";
     const action_col = ts.surface.size().width - 1 - chasen.text.displayWidth(action_text);
-    try ts.expectCellText(action_col, shell_layout.page_bar_label_row, "(");
-    try ts.expectCellText(119, shell_layout.page_bar_label_row, " ");
-    const action = ts.surface.readCell(action_col, shell_layout.page_bar_label_row) orelse return error.ExpectedRemoteActionHint;
+    try ts.expectCellText(.{ .col = action_col, .row = shell_layout.page_bar_label_row }, "(");
+    try ts.expectCellText(.{ .col = 119, .row = shell_layout.page_bar_label_row }, " ");
+    const action = ts.surface.readCell(.{
+        .col = action_col,
+        .row = shell_layout.page_bar_label_row,
+    }) orelse return error.ExpectedRemoteActionHint;
     try std.testing.expect(action.style.eql(palette.style(.muted)));
 
     const snapshot = try ts.snapshot(std.testing.allocator);
@@ -3132,7 +3239,10 @@ test "page bar remote actions follow configured keys and width fallback" {
 
 fn expectFullPageBarRule(surface: *const chasen.Surface, palette: theme.Palette) !void {
     for (0..surface.size().width) |col| {
-        const cell = surface.readCell(@intCast(col), shell_layout.page_bar_rule_row) orelse
+        const cell = surface.readCell(.{
+            .col = @intCast(col),
+            .row = shell_layout.page_bar_rule_row,
+        }) orelse
             return error.ExpectedPageBarRuleCell;
         try std.testing.expectEqualStrings("─", cell.char.grapheme);
         try std.testing.expect(cell.style.fg.eql(palette.color(.muted)));
@@ -3192,8 +3302,14 @@ test "help popup uses two columns at 120 columns and one at 80 columns" {
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "Actions / Navigation") != null);
         const popup_content = ui.Modal.frame(&popup.surface, helpModalOptions(size, harness.theme)).?.contentSurface();
         const legend_row = popup_content.size().height - 1;
-        try std.testing.expectEqual(harness.theme.boldStyle(.accent), popup_content.readCell(0, legend_row).?.style);
-        try std.testing.expectEqual(harness.theme.boldStyle(.pane_command_fg), popup_content.readCell(10, legend_row).?.style);
+        try std.testing.expectEqual(
+            harness.theme.boldStyle(.accent),
+            popup_content.readCell(.{ .col = 0, .row = legend_row }).?.style,
+        );
+        try std.testing.expectEqual(
+            harness.theme.boldStyle(.pane_command_fg),
+            popup_content.readCell(.{ .col = 10, .row = legend_row }).?.style,
+        );
         var lines = std.mem.splitScalar(u8, snapshot, '\n');
         var found_columns = false;
         while (lines.next()) |line| {
@@ -3247,13 +3363,22 @@ test "help preserves configured keys and aligned wrapped descriptions while scro
         defer std.testing.allocator.free(snapshot);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "Ctrl+s            previous") != null);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "...") == null);
-        try full.expectCellText(0, 2, " ");
-        try full.expectCellText(18, case.rows - 2, " ");
-        try full.expectCellText(0, case.rows - 1, "j");
-        try full.expectCellText(18, case.rows - 1, "s");
-        try std.testing.expectEqual(context.theme.boldStyle(.accent), full.surface.readCell(0, 1).?.style);
-        try std.testing.expectEqual(chasen.TextStyle{}, full.surface.readCell(18, 1).?.style);
-        try std.testing.expectEqual(context.theme.boldStyle(.pane_command_fg), full.surface.readCell(0, case.rows - 1).?.style);
+        try full.expectCellText(.{ .col = 0, .row = 2 }, " ");
+        try full.expectCellText(.{ .col = 18, .row = case.rows - 2 }, " ");
+        try full.expectCellText(.{ .col = 0, .row = case.rows - 1 }, "j");
+        try full.expectCellText(.{ .col = 18, .row = case.rows - 1 }, "s");
+        try std.testing.expectEqual(
+            context.theme.boldStyle(.accent),
+            full.surface.readCell(.{ .col = 0, .row = 1 }).?.style,
+        );
+        try std.testing.expectEqual(
+            chasen.TextStyle{},
+            full.surface.readCell(.{ .col = 18, .row = 1 }).?.style,
+        );
+        try std.testing.expectEqual(
+            context.theme.boldStyle(.pane_command_fg),
+            full.surface.readCell(.{ .col = 0, .row = case.rows - 1 }).?.style,
+        );
 
         var scrolled: chasen.testing.TestSurface = undefined;
         try scrolled.init(case.width, 2);
@@ -3263,8 +3388,8 @@ test "help preserves configured keys and aligned wrapped descriptions while scro
         defer std.testing.allocator.free(scrolled_snapshot);
         try std.testing.expect(std.mem.indexOf(u8, scrolled_snapshot, case.continuation) != null);
         try std.testing.expect(std.mem.indexOf(u8, scrolled_snapshot, "Ctrl+s") == null);
-        try scrolled.expectCellText(0, 0, " ");
-        try scrolled.expectCellText(18, 0, case.continuation[0..1]);
+        try scrolled.expectCellText(.{ .col = 0, .row = 0 }, " ");
+        try scrolled.expectCellText(.{ .col = 18, .row = 0 }, case.continuation[0..1]);
     }
 }
 
@@ -3280,7 +3405,7 @@ test "source Help displays the effective line wrap key" {
             try surface.init(60, 1);
             defer surface.deinit();
             _ = try drawHelpItem(helpContext(context), context.theme, &surface.surface, 0, 0, item);
-            try surface.expectCellText(0, 0, binding);
+            try surface.expectCellText(.{ .col = 0, .row = 0 }, binding);
             const snapshot = try surface.snapshot(std.testing.allocator);
             defer std.testing.allocator.free(snapshot);
             try std.testing.expect(std.mem.indexOf(u8, snapshot, "toggle line wrap") != null);
@@ -3579,9 +3704,9 @@ test "remote error paragraph renderer applies scroll offset" {
     defer ts.deinit();
 
     try std.testing.expectEqual(@as(usize, 3), drawWrappedTextScrolled(&ts.surface, text, 1, .{}));
-    try ts.expectCellText(0, 0, "t");
-    try ts.expectCellText(0, 1, "t");
-    try ts.expectCellText(0, 2, "f");
+    try ts.expectCellText(.{ .col = 0, .row = 0 }, "t");
+    try ts.expectCellText(.{ .col = 0, .row = 1 }, "t");
+    try ts.expectCellText(.{ .col = 0, .row = 2 }, "f");
 }
 
 test "remote error footer advertises copy and limits interactive action to push at 120 columns" {
@@ -3753,14 +3878,17 @@ test "branch switch popup renders relative times and selected exact commit detai
     const branch_index = std.mem.indexOf(u8, known_snapshot, "feature/recent").?;
     try std.testing.expect(detail_index < branch_index);
     try std.testing.expect(std.mem.indexOf(u8, known_snapshot, "Current branch: main") != null);
-    try known.expectCellText(14, 8, " ");
-    try known.expectCellText(14, 9, "F");
+    try known.expectCellText(.{ .col = 14, .row = 8 }, " ");
+    try known.expectCellText(.{ .col = 14, .row = 9 }, "F");
     try std.testing.expect(std.mem.indexOf(u8, known_snapshot, "2h ago") != null);
     try std.testing.expect(std.mem.indexOf(u8, known_snapshot, "3d ago") != null);
     try std.testing.expect(std.mem.indexOf(u8, known_snapshot, "* main") != null);
     try std.testing.expect(std.mem.indexOf(u8, known_snapshot, "Carry uncommitted changes to target; abort if unsafe.") != null);
-    try std.testing.expect(!known.surface.readCell(14, 10).?.style.dim);
-    try std.testing.expectEqual(app.theme.boldStyle(.prompt), known.surface.readCell(16, 15).?.style);
+    try std.testing.expect(!known.surface.readCell(.{ .col = 14, .row = 10 }).?.style.dim);
+    try std.testing.expectEqual(
+        app.theme.boldStyle(.prompt),
+        known.surface.readCell(.{ .col = 16, .row = 15 }).?.style,
+    );
 
     app.branch_switch.branches[0].worktree_path = try allocator.dupe(u8, "/workspace/linked tree");
     var moving: chasen.testing.TestSurface = undefined;
@@ -3793,7 +3921,12 @@ test "branch switch popup renders relative times and selected exact commit detai
         defer allocator.free(snapshot);
         const footer_offset = std.mem.indexOf(u8, snapshot, "/: filter").?;
         const footer_row: u16 = @intCast(std.mem.count(u8, snapshot[0..footer_offset], "\n"));
-        for (2..78) |col| try short.expectCellText(@intCast(col), footer_row - 1, " ");
+        for (2..78) |col| {
+            try short.expectCellText(
+                .{ .col = @intCast(col), .row = footer_row - 1 },
+                " ",
+            );
+        }
     }
 
     try app.branch_switch.editQuery(allocator, .enter);
@@ -3809,7 +3942,10 @@ test "branch switch popup renders relative times and selected exact commit detai
     try std.testing.expect(std.mem.indexOf(u8, filtered_snapshot, "> * main") != null);
     try std.testing.expect(std.mem.indexOf(u8, filtered_snapshot, "feature/") == null);
     try std.testing.expect(std.mem.indexOf(u8, filtered_snapshot, "Enter: close  Tab: command  Esc: clear") != null);
-    try std.testing.expectEqual(app.theme.boldStyle(.prompt), filtered.surface.readCell(16, 14).?.style);
+    try std.testing.expectEqual(
+        app.theme.boldStyle(.prompt),
+        filtered.surface.readCell(.{ .col = 16, .row = 14 }).?.style,
+    );
 
     try app.branch_switch.editQuery(allocator, .{ .insert = 'x' });
     var unmatched: chasen.testing.TestSurface = undefined;

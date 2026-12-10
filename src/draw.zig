@@ -11,12 +11,12 @@ pub fn copyClippedTextAt(surface: *chasen.Surface, col: u16, row: u16, text: []c
 
     const clipped = chasen.text.clipToWidthWithMarker(text, size.width - col, "…");
     if (clipped.prefix.len > 0) {
-        _ = try surface.copyTextAt(col, row, clipped.prefix, style);
+        _ = try surface.textAt(.{ .col = col, .row = row }, clipped.prefix, style);
     }
     if (clipped.marker.len > 0) {
         const marker_col = col + chasen.text.displayWidth(clipped.prefix);
         if (marker_col < size.width) {
-            _ = try surface.copyTextAt(marker_col, row, clipped.marker, style);
+            _ = try surface.textAt(.{ .col = marker_col, .row = row }, clipped.marker, style);
         }
     }
 }
@@ -32,7 +32,7 @@ pub fn copyTailClippedTextAt(surface: *chasen.Surface, col: u16, row: u16, text:
     const available_width = size.width - col;
     const text_width = chasen.text.displayWidth(text);
     if (text_width <= available_width) {
-        _ = try surface.copyTextAt(col, row, text, style);
+        _ = try surface.textAt(.{ .col = col, .row = row }, text, style);
         return;
     }
 
@@ -40,7 +40,7 @@ pub fn copyTailClippedTextAt(surface: *chasen.Surface, col: u16, row: u16, text:
     const marker_width = chasen.text.displayWidth(marker);
     if (available_width <= marker_width) {
         const clipped = chasen.text.clipToWidth(marker, available_width);
-        if (clipped.len > 0) _ = try surface.copyTextAt(col, row, clipped, style);
+        if (clipped.len > 0) _ = try surface.textAt(.{ .col = col, .row = row }, clipped, style);
         return;
     }
 
@@ -49,8 +49,8 @@ pub fn copyTailClippedTextAt(surface: *chasen.Surface, col: u16, row: u16, text:
     if (std.mem.startsWith(u8, tail, "/") or std.mem.startsWith(u8, tail, "\\")) {
         tail = tail[1..];
     }
-    _ = try surface.copyTextAt(col, row, marker, style);
-    _ = try surface.copyTextAt(col + marker_width, row, tail, style);
+    _ = try surface.textAt(.{ .col = col, .row = row }, marker, style);
+    _ = try surface.textAt(.{ .col = col + marker_width, .row = row }, tail, style);
 }
 
 /// Draw `prefix / path`, preserving the prefix while tail-clipping only path.
@@ -77,8 +77,8 @@ pub fn copyPrefixedTailClippedPathAt(surface: *chasen.Surface, col: u16, row: u1
         return;
     }
 
-    _ = try surface.copyTextAt(col, row, label, style);
-    _ = try surface.copyTextAt(col + label_width, row, separator, style);
+    _ = try surface.textAt(.{ .col = col, .row = row }, label, style);
+    _ = try surface.textAt(.{ .col = col + label_width, .row = row }, separator, style);
     var path_surface = surface.child(.{
         .col = @intCast(col + reserved_width),
         .row = row,

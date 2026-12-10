@@ -3132,8 +3132,14 @@ test "projection component decoration preserves loaded model and rendered cells"
     while (row < 8) : (row += 1) {
         var col: u16 = 0;
         while (col < 80) : (col += 1) {
-            const expected = direct_surface.surface.readCell(col, row) orelse chasen.Cell.blank;
-            const actual = promoted_surface.surface.readCell(col, row) orelse chasen.Cell.blank;
+            const expected = direct_surface.surface.readCell(.{
+                .col = col,
+                .row = row,
+            }) orelse chasen.Cell.blank;
+            const actual = promoted_surface.surface.readCell(.{
+                .col = col,
+                .row = row,
+            }) orelse chasen.Cell.blank;
             try std.testing.expect(expected.eql(actual));
         }
     }

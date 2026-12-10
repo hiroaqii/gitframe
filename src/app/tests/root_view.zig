@@ -184,8 +184,11 @@ test "amend confirmation chrome follows amend role override" {
         .dialog_height = @min(content_rect.height, @as(u16, 9)),
     });
 
-    try ts.expectCellText(dialog_rect.col, dialog_rect.row, "╭");
-    try std.testing.expect(ts.surface.readCell(dialog_rect.col, dialog_rect.row).?.style.fg.eql(.{ .rgb = .{ 7, 8, 9 } }));
+    try ts.expectCellText(.{ .col = dialog_rect.col, .row = dialog_rect.row }, "╭");
+    try std.testing.expect(ts.surface.readCell(.{
+        .col = dialog_rect.col,
+        .row = dialog_rect.row,
+    }).?.style.fg.eql(.{ .rgb = .{ 7, 8, 9 } }));
 }
 
 test "load empty state shows actionable no changes message" {
@@ -246,7 +249,7 @@ test "Compare selection status renders in the fixed header row for unified and b
         while (row < case.size.height and !normal_action) : (row += 1) {
             var col: u16 = 0;
             while (col < case.size.width) : (col += 1) {
-                const cell = surface.surface.readCell(col, row) orelse continue;
+                const cell = surface.surface.readCell(.{ .col = col, .row = row }) orelse continue;
                 if (std.mem.eql(u8, cell.char.grapheme, "y") and
                     cell.style.fg.eql(app.theme.color(.selection_action_fg)) and
                     cell.style.bg.eql(app.theme.color(.selection_action_bg)) and

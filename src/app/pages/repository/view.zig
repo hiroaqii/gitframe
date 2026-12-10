@@ -131,7 +131,12 @@ pub fn view(context: ViewContext, surface: *chasen.Surface) !void {
     if (layout.tree_visible) {
         var left = surface.child(.{ .col = 0, .row = 0, .width = layout.tree_width, .height = size.height });
         if (layout.tree_width > 1) {
-            _ = try left.printAt(1, 0, context.palette.style(.muted), "{d} files", .{state.bundle.?.document.paths.len});
+            _ = try left.printAt(
+                .{ .col = 1, .row = 0 },
+                context.palette.style(.muted),
+                "{d} files",
+                .{state.bundle.?.document.paths.len},
+            );
         }
         const mode_header: []const u8 = if (state.file_visibility == .changed) "Files [changed]" else "Files [all]";
         var key_buffer: [16]u8 = undefined;
@@ -143,16 +148,30 @@ pub fn view(context: ViewContext, surface: *chasen.Surface) !void {
         // Keep the current mode as the leading fact, while rendering the
         // shortcut hint as subdued chrome instead of another accent target.
         if (size.height > 1) {
-            _ = left.copyTextAt(1, 1, mode_header, context.palette.boldStyle(.accent)) catch {};
+            _ = left.textAt(
+                .{ .col = 1, .row = 1 },
+                mode_header,
+                context.palette.boldStyle(.accent),
+            ) catch {};
             if (tree_header.len > mode_header.len) {
                 const shortcut_col: u16 = @intCast(1 + chasen.text.displayWidth(mode_header));
-                _ = left.copyTextAt(shortcut_col, 1, tree_header[mode_header.len..], context.palette.style(.muted)) catch {};
+                _ = left.textAt(
+                    .{ .col = shortcut_col, .row = 1 },
+                    tree_header[mode_header.len..],
+                    context.palette.style(.muted),
+                ) catch {};
             }
         }
         if (layout.tree_width < size.width) {
             const separator_style: chasen.TextStyle = .{ .dim = true };
             var separator_row: u16 = 0;
-            while (separator_row < size.height) : (separator_row += 1) _ = surface.borrowTextAt(layout.tree_width, separator_row, "│", separator_style);
+            while (separator_row < size.height) : (separator_row += 1) {
+                _ = surface.borrowTextAt(
+                    .{ .col = layout.tree_width, .row = separator_row },
+                    "│",
+                    separator_style,
+                );
+            }
         }
 
         const rows = layout.treeRows(size.height);
@@ -313,7 +332,7 @@ fn drawTreeProjectionRow(
 /// the selection signal.
 fn fillTreeSelectionRow(surface: *chasen.Surface, row: u16, style: chasen.TextStyle) void {
     for (0..surface.size().width) |col| {
-        _ = surface.borrowTextAt(@intCast(col), row, " ", style);
+        _ = surface.borrowTextAt(.{ .col = @intCast(col), .row = row }, " ", style);
     }
 }
 
@@ -562,7 +581,11 @@ pub fn drawSourceHeaderWithStatus(
     if (drawSearchRow(surface, status.search, palette)) return;
     const style = sourceHeaderRuleStyle(source_active, palette);
     for (0..size.width) |col| {
-        _ = surface.borrowTextAt(@intCast(col), source_geometry.source_search_or_rule_row, "─", style);
+        _ = surface.borrowTextAt(
+            .{ .col = @intCast(col), .row = source_geometry.source_search_or_rule_row },
+            "─",
+            style,
+        );
     }
 }
 
@@ -631,7 +654,11 @@ pub fn drawSourceWithRetained(
         if (source_active and current) fillSourceCursorRow(surface, row, palette.color(.pane_cursor_bg));
         const base_style = sourceRowStyle(palette.style(.foreground), source_active, current, palette);
         const cursor_style = sourceGutterStyle(palette.boldStyle(.diff_cursor), source_active, current, palette);
-        _ = surface.borrowTextAt(geometry.cursor_col, row, if (current and previous_line != line_index) "▌" else " ", cursor_style);
+        _ = surface.borrowTextAt(
+            .{ .col = geometry.cursor_col, .row = row },
+            if (current and previous_line != line_index) "▌" else " ",
+            cursor_style,
+        );
         previous_line = line_index;
         const first_fragment = source_row.ordinal == 0;
         const change = if (first_fragment) if (changes) |map| map.row(line_index) else .none else .none;
@@ -640,7 +667,11 @@ pub fn drawSourceWithRetained(
             .added => .diff_added,
             .modified => .diff_modified,
         };
-        _ = surface.borrowTextAt(geometry.gutter_col, row, if (change == .none) " " else "▌", sourceGutterStyle(palette.style(gutter_role), source_active, current, palette));
+        _ = surface.borrowTextAt(
+            .{ .col = geometry.gutter_col, .row = row },
+            if (change == .none) " " else "▌",
+            sourceGutterStyle(palette.style(gutter_role), source_active, current, palette),
+        );
         if (viewer.line_numbers and first_fragment) {
             const number = try std.fmt.allocPrint(surface.frameAllocator(), "{d}", .{line_index + 1});
             const number_col: u16 = @intCast(@as(usize, geometry.line_number_col) + geometry.line_number_width - chasen.text.displayWidth(number));
@@ -678,9 +709,17 @@ fn drawVisibleSegment(
 ) void {
     const segment_col: u16 = @intCast(@as(usize, text_col) + segment.viewport_cells.start);
     switch (segment.materialization) {
-        .source => |bytes| _ = surface.borrowTextAt(segment_col, row, bytes, style),
+        .source => |bytes| _ = surface.borrowTextAt(
+            .{ .col = segment_col, .row = row },
+            bytes,
+            style,
+        ),
         .spaces => |count| for (0..count) |offset| {
-            _ = surface.borrowTextAt(@intCast(@as(usize, segment_col) + offset), row, " ", style);
+            _ = surface.borrowTextAt(
+                .{ .col = @intCast(@as(usize, segment_col) + offset), .row = row },
+                " ",
+                style,
+            );
         },
     }
 }
@@ -800,9 +839,9 @@ fn setVisibleSegmentBackground(
 }
 
 fn setCellBackground(surface: *chasen.Surface, col: u16, row: u16, background: chasen.Color) void {
-    var cell = surface.readCell(col, row) orelse return;
+    var cell = surface.readCell(.{ .col = col, .row = row }) orelse return;
     cell.style.bg = background;
-    surface.writeCell(col, row, cell);
+    surface.writeCellBorrowed(.{ .col = col, .row = row }, cell);
 }
 
 const SyntaxProjectionStats = struct {
@@ -870,9 +909,9 @@ fn restyleVisibleSegment(
 }
 
 fn restyleCell(surface: *chasen.Surface, col: u16, row: u16, style: chasen.TextStyle, stats: ?*SyntaxProjectionStats) void {
-    var cell = surface.readCell(col, row) orelse return;
+    var cell = surface.readCell(.{ .col = col, .row = row }) orelse return;
     cell.style = style;
-    surface.writeCell(col, row, cell);
+    surface.writeCellBorrowed(.{ .col = col, .row = row }, cell);
     if (stats) |value| value.cells_restyled += 1;
 }
 
@@ -933,7 +972,7 @@ fn drawCommandRow(surface: *chasen.Surface, active: *const command_line.Active, 
     draw.copyClippedTextAt(surface, colon_col, row, ":", style) catch {};
     const input_col = colon_col + 1;
     if (input_col >= size.width) {
-        surface.showCursor(colon_col, row);
+        surface.showCursor(.{ .col = colon_col, .row = row });
         return;
     }
 
@@ -985,7 +1024,7 @@ fn sourceGutterStyle(style: chasen.TextStyle, active: bool, current: bool, palet
 fn fillSourceCursorRow(surface: *chasen.Surface, row: u16, background: chasen.Color) void {
     const style = chasen.TextStyle{ .bg = background };
     for (0..surface.size().width) |col| {
-        _ = surface.borrowTextAt(@intCast(col), row, " ", style);
+        _ = surface.borrowTextAt(.{ .col = @intCast(col), .row = row }, " ", style);
     }
 }
 
@@ -1024,23 +1063,53 @@ test "repository source gutter keeps cursor and change markers separate with sta
             try drawSource(&test_surface.surface, &document, null, &map, .{ .focus = .source, .source_cursor = cursor, .line_numbers = line_numbers }, .{}, null, palette);
             for (0..3) |line| {
                 const row = first + @as(u16, @intCast(line));
-                try test_surface.expectCellText(geometry.cursor_col, row, if (line == cursor) "▌" else " ");
-                try test_surface.expectCellText(geometry.gutter_col, row, if (line == 2) " " else "▌");
-                const cell = test_surface.surface.readCell(geometry.cursor_col, row).?;
+                try test_surface.expectCellText(
+                    .{ .col = geometry.cursor_col, .row = row },
+                    if (line == cursor) "▌" else " ",
+                );
+                try test_surface.expectCellText(
+                    .{ .col = geometry.gutter_col, .row = row },
+                    if (line == 2) " " else "▌",
+                );
+                const cell = test_surface.surface.readCell(.{
+                    .col = geometry.cursor_col,
+                    .row = row,
+                }).?;
                 try std.testing.expectEqual(line == cursor, cell.style.bg.eql(palette.color(.pane_cursor_bg)));
                 if (line == cursor) {
                     try std.testing.expect(cell.style.fg.eql(palette.color(.diff_cursor)));
                     try std.testing.expect(cell.style.bold);
-                    try std.testing.expect(test_surface.surface.readCell(geometry.gutter_col, row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
-                    try std.testing.expect(test_surface.surface.readCell(geometry.text_col, row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
-                    try std.testing.expect(test_surface.surface.readCell(39, row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+                    try std.testing.expect(test_surface.surface.readCell(.{
+                        .col = geometry.gutter_col,
+                        .row = row,
+                    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+                    try std.testing.expect(test_surface.surface.readCell(.{
+                        .col = geometry.text_col,
+                        .row = row,
+                    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+                    try std.testing.expect(test_surface.surface.readCell(.{
+                        .col = 39,
+                        .row = row,
+                    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
                 }
             }
-            try test_surface.expectCellText(geometry.text_col, first, "a");
-            try test_surface.expectCellText(geometry.text_col, first + 1, "m");
-            try test_surface.expectCellText(geometry.text_col, first + 2, "p");
-            try std.testing.expectEqual(palette.color(.diff_added), test_surface.surface.readCell(geometry.gutter_col, first).?.style.fg);
-            try std.testing.expectEqual(palette.color(.diff_modified), test_surface.surface.readCell(geometry.gutter_col, first + 1).?.style.fg);
+            try test_surface.expectCellText(.{ .col = geometry.text_col, .row = first }, "a");
+            try test_surface.expectCellText(.{ .col = geometry.text_col, .row = first + 1 }, "m");
+            try test_surface.expectCellText(.{ .col = geometry.text_col, .row = first + 2 }, "p");
+            try std.testing.expectEqual(
+                palette.color(.diff_added),
+                test_surface.surface.readCell(.{
+                    .col = geometry.gutter_col,
+                    .row = first,
+                }).?.style.fg,
+            );
+            try std.testing.expectEqual(
+                palette.color(.diff_modified),
+                test_surface.surface.readCell(.{
+                    .col = geometry.gutter_col,
+                    .row = first + 1,
+                }).?.style.fg,
+            );
         }
     }
 }
@@ -1055,9 +1124,18 @@ test "repository empty source keeps one synthetic viewer row" {
     defer test_surface.deinit();
     try drawSource(&test_surface.surface, &document, null, null, .{ .focus = .source }, .{}, null, .default());
     const geometry = source_geometry.SourceGeometry.init(test_surface.surface.size(), &document, true);
-    try test_surface.expectCellText(geometry.cursor_col, geometry.body_first_row, "▌");
-    try test_surface.expectCellText(geometry.gutter_col, geometry.body_first_row, " ");
-    try test_surface.expectCellText(geometry.line_number_col, geometry.body_first_row, "1");
+    try test_surface.expectCellText(
+        .{ .col = geometry.cursor_col, .row = geometry.body_first_row },
+        "▌",
+    );
+    try test_surface.expectCellText(
+        .{ .col = geometry.gutter_col, .row = geometry.body_first_row },
+        " ",
+    );
+    try test_surface.expectCellText(
+        .{ .col = geometry.line_number_col, .row = geometry.body_first_row },
+        "1",
+    );
 }
 
 test "repository source geometry handles narrow line-number transitions" {
@@ -1089,7 +1167,10 @@ test "repository source header renders path above a full fixed separator" {
     defer std.testing.allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "src/main.zig") != null);
     for (0..test_surface.surface.size().width) |col| {
-        const cell = test_surface.surface.readCell(@intCast(col), source_geometry.source_search_or_rule_row) orelse
+        const cell = test_surface.surface.readCell(.{
+            .col = @intCast(col),
+            .row = source_geometry.source_search_or_rule_row,
+        }) orelse
             return error.ExpectedSourceHeaderRuleCell;
         try std.testing.expectEqualStrings("─", cell.char.grapheme);
         try std.testing.expect(cell.style.fg.eql(.default));
@@ -1138,8 +1219,14 @@ test "repository source header renders typed metadata focus-stably" {
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "modified") == null);
     const expected_commit = source_header.formatCommitFact(.{ .committed = 951_827_640 });
     try std.testing.expect(std.mem.indexOf(u8, snapshot, expected_commit.text()) != null);
-    try active.expectCellText(expected_layout.git.?.region.col, source_geometry.source_path_row, "M");
-    try inactive.expectCellText(expected_layout.git.?.region.col, source_geometry.source_path_row, "M");
+    try active.expectCellText(
+        .{ .col = expected_layout.git.?.region.col, .row = source_geometry.source_path_row },
+        "M",
+    );
+    try inactive.expectCellText(
+        .{ .col = expected_layout.git.?.region.col, .row = source_geometry.source_path_row },
+        "M",
+    );
 
     const points = [_]struct { col: u16, role: theme.Role, bold: bool }{
         .{ .col = expected_layout.path_target.?.col, .role = .accent, .bold = true },
@@ -1148,9 +1235,15 @@ test "repository source header renders typed metadata focus-stably" {
         .{ .col = expected_layout.commit.?.region.col, .role = .muted, .bold = false },
     };
     for (points) |point| {
-        const active_cell = active.surface.readCell(point.col, source_geometry.source_path_row) orelse
+        const active_cell = active.surface.readCell(.{
+            .col = point.col,
+            .row = source_geometry.source_path_row,
+        }) orelse
             return error.ExpectedActiveHeaderCell;
-        const inactive_cell = inactive.surface.readCell(point.col, source_geometry.source_path_row) orelse
+        const inactive_cell = inactive.surface.readCell(.{
+            .col = point.col,
+            .row = source_geometry.source_path_row,
+        }) orelse
             return error.ExpectedInactiveHeaderCell;
         try std.testing.expect(active_cell.style.fg.eql(palette.color(point.role)));
         try std.testing.expect(inactive_cell.style.fg.eql(palette.color(point.role)));
@@ -1179,14 +1272,20 @@ test "repository source header highlights only the exact path target" {
 
     var offset: u16 = 0;
     while (offset < target.width) : (offset += 1) {
-        const cell = test_surface.surface.readCell(target.col + offset, source_geometry.source_path_row) orelse
+        const cell = test_surface.surface.readCell(.{
+            .col = target.col + offset,
+            .row = source_geometry.source_path_row,
+        }) orelse
             return error.ExpectedSelectedPathCell;
         try std.testing.expect(cell.style.bg.eql(palette.color(.diff_cursor)));
         try std.testing.expect(cell.style.fg.eql(palette.color(.accent)));
         try std.testing.expect(cell.style.bold);
     }
     const line = expected.line orelse return error.ExpectedLineMetadata;
-    const metadata = test_surface.surface.readCell(line.region.col, source_geometry.source_path_row) orelse
+    const metadata = test_surface.surface.readCell(.{
+        .col = line.region.col,
+        .row = source_geometry.source_path_row,
+    }) orelse
         return error.ExpectedLineMetadataCell;
     try std.testing.expect(!metadata.style.bg.eql(palette.color(.diff_cursor)));
 }
@@ -1205,7 +1304,10 @@ test "repository source header preserves semantic Git styles" {
         try test_surface.init(40, 1);
         defer test_surface.deinit();
         try drawSourceHeader(&test_surface.surface, presentation, .{}, false, false, palette);
-        const git_cell = test_surface.surface.readCell(expected_layout.git.?.region.col, 0) orelse
+        const git_cell = test_surface.surface.readCell(.{
+            .col = expected_layout.git.?.region.col,
+            .row = 0,
+        }) orelse
             return error.ExpectedGitHeaderCell;
         try std.testing.expect(git_cell.style.fg.eql(palette.color(case.role)));
         try std.testing.expect(!git_cell.style.dim);
@@ -1267,9 +1369,15 @@ test "repository source normal header rule stays white across source focus" {
     try drawSourceHeader(&inactive.surface, sourceHeaderPresentationForTest("src/main.zig"), .{}, false, false, palette);
 
     for (0..active.surface.size().width) |col| {
-        const active_rule = active.surface.readCell(@intCast(col), source_geometry.source_search_or_rule_row) orelse
+        const active_rule = active.surface.readCell(.{
+            .col = @intCast(col),
+            .row = source_geometry.source_search_or_rule_row,
+        }) orelse
             return error.ExpectedActiveSourceHeaderRule;
-        const inactive_rule = inactive.surface.readCell(@intCast(col), source_geometry.source_search_or_rule_row) orelse
+        const inactive_rule = inactive.surface.readCell(.{
+            .col = @intCast(col),
+            .row = source_geometry.source_search_or_rule_row,
+        }) orelse
             return error.ExpectedInactiveSourceHeaderRule;
         try std.testing.expectEqualStrings("─", active_rule.char.grapheme);
         try std.testing.expect(active_rule.style.fg.eql(.default));
@@ -1287,8 +1395,11 @@ test "repository source header truncates safely to the path row" {
     defer test_surface.deinit();
 
     try drawSourceHeader(&test_surface.surface, sourceHeaderPresentationForTest("a"), .{}, false, false, .default());
-    try test_surface.expectCellText(1, source_geometry.source_path_row, "a");
-    try std.testing.expect(test_surface.surface.readCell(0, source_geometry.source_search_or_rule_row) == null);
+    try test_surface.expectCellText(.{ .col = 1, .row = source_geometry.source_path_row }, "a");
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = 0,
+        .row = source_geometry.source_search_or_rule_row,
+    }) == null);
 }
 
 test "repository source search checkpoint appears without moving source rows" {
@@ -1305,8 +1416,11 @@ test "repository source search checkpoint appears without moving source rows" {
     var snapshot = try test_surface.snapshot(allocator);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "search: needle") == null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "src/main.zig") != null);
-    try test_surface.expectCellText(0, source_geometry.source_search_or_rule_row, "─");
-    try test_surface.expectCellText(0, source_geometry.source_spacer_row, " ");
+    try test_surface.expectCellText(
+        .{ .col = 0, .row = source_geometry.source_search_or_rule_row },
+        "─",
+    );
+    try test_surface.expectCellText(.{ .col = 0, .row = source_geometry.source_spacer_row }, " ");
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "1 first") != null);
     allocator.free(snapshot);
 
@@ -1320,9 +1434,12 @@ test "repository source search checkpoint appears without moving source rows" {
     defer allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "search: needle") != null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "─") == null);
-    try test_surface.expectCellText(0, source_geometry.source_spacer_row, " ");
+    try test_surface.expectCellText(.{ .col = 0, .row = source_geometry.source_spacer_row }, " ");
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "1 first") != null);
-    const search_cell = test_surface.surface.readCell(1, source_geometry.source_search_or_rule_row) orelse
+    const search_cell = test_surface.surface.readCell(.{
+        .col = 1,
+        .row = source_geometry.source_search_or_rule_row,
+    }) orelse
         return error.ExpectedSourceSearchCell;
     try std.testing.expect(search_cell.style.fg.eql(theme.Palette.default().color(.pane_command_fg)));
     try std.testing.expect(!search_cell.style.bold);
@@ -1344,7 +1461,10 @@ test "repository source command input replaces retained search in the fixed head
     defer std.testing.allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "match: needle") != null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "─") == null);
-    const status_cell = test_surface.surface.readCell(1, source_geometry.source_search_or_rule_row) orelse
+    const status_cell = test_surface.surface.readCell(.{
+        .col = 1,
+        .row = source_geometry.source_search_or_rule_row,
+    }) orelse
         return error.ExpectedSourceSearchStatusCell;
     try std.testing.expect(status_cell.style.fg.eql(palette.color(.muted)));
 
@@ -1373,8 +1493,14 @@ test "repository source command input replaces retained search in the fixed head
             continue;
         }
         const colon_col: u16 = if (size.width > 1) 1 else 0;
-        try command_surface.expectCellText(colon_col, source_geometry.source_search_or_rule_row, ":");
-        try std.testing.expect(command_surface.surface.readCell(colon_col, source_geometry.source_search_or_rule_row).?.style.fg.eql(palette.color(.pane_command_fg)));
+        try command_surface.expectCellText(
+            .{ .col = colon_col, .row = source_geometry.source_search_or_rule_row },
+            ":",
+        );
+        try std.testing.expect(command_surface.surface.readCell(.{
+            .col = colon_col,
+            .row = source_geometry.source_search_or_rule_row,
+        }).?.style.fg.eql(palette.color(.pane_command_fg)));
         try std.testing.expect(command_surface.screen.cursor_vis);
         try std.testing.expectEqual(source_geometry.source_search_or_rule_row, command_surface.screen.cursor.row);
         try std.testing.expect(command_surface.screen.cursor.col < size.width);
@@ -1384,8 +1510,14 @@ test "repository source command input replaces retained search in the fixed head
         try std.testing.expect(std.mem.indexOf(u8, command_snapshot, "─") == null);
         if (size.width >= 8) try std.testing.expect(std.mem.indexOf(u8, command_snapshot, "6789") != null);
         if (size.width == 28) {
-            try command_surface.expectCellText(4, source_geometry.source_search_or_rule_row, "🐈");
-            try command_surface.expectCellText(6, source_geometry.source_search_or_rule_row, "3");
+            try command_surface.expectCellText(
+                .{ .col = 4, .row = source_geometry.source_search_or_rule_row },
+                "🐈",
+            );
+            try command_surface.expectCellText(
+                .{ .col = 6, .row = source_geometry.source_search_or_rule_row },
+                "3",
+            );
             try std.testing.expectEqual(@as(u16, 13), command_surface.screen.cursor.col);
         }
     }
@@ -1416,7 +1548,10 @@ test "repository selection status replaces the fixed separator without moving so
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "[y Copy]") == null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "1 first") != null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "2 second") != null);
-    const status_cell = test_surface.surface.readCell(1, source_geometry.source_search_or_rule_row) orelse
+    const status_cell = test_surface.surface.readCell(.{
+        .col = 1,
+        .row = source_geometry.source_search_or_rule_row,
+    }) orelse
         return error.ExpectedSelectionStatusCell;
     try std.testing.expect(status_cell.style.fg.eql(theme.Palette.default().color(.pane_command_fg)));
     try std.testing.expect(!status_cell.style.bold);
@@ -1424,11 +1559,26 @@ test "repository selection status replaces the fixed separator without moving so
         .{ .col = 1, .width = test_surface.surface.size().width - 1 },
         .{ .line_count = 2 },
     );
-    try std.testing.expect(test_surface.surface.readCell(actions.copy.?.col, source_geometry.source_search_or_rule_row).?.style.fg.eql(theme.Palette.default().color(.selection_action_fg)));
-    try std.testing.expect(test_surface.surface.readCell(actions.clear.?.col, source_geometry.source_search_or_rule_row).?.style.fg.eql(theme.Palette.default().color(.selection_action_fg)));
-    try std.testing.expect(test_surface.surface.readCell(actions.copy.?.col, source_geometry.source_search_or_rule_row).?.style.bg.eql(theme.Palette.default().color(.selection_action_bg)));
-    try std.testing.expect(test_surface.surface.readCell(actions.clear.?.col, source_geometry.source_search_or_rule_row).?.style.bg.eql(theme.Palette.default().color(.selection_action_bg)));
-    try std.testing.expect(test_surface.surface.readCell(actions.copy.?.col + actions.copy.?.width, source_geometry.source_search_or_rule_row).?.style.bg.eql(.default));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = actions.copy.?.col,
+        .row = source_geometry.source_search_or_rule_row,
+    }).?.style.fg.eql(theme.Palette.default().color(.selection_action_fg)));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = actions.clear.?.col,
+        .row = source_geometry.source_search_or_rule_row,
+    }).?.style.fg.eql(theme.Palette.default().color(.selection_action_fg)));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = actions.copy.?.col,
+        .row = source_geometry.source_search_or_rule_row,
+    }).?.style.bg.eql(theme.Palette.default().color(.selection_action_bg)));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = actions.clear.?.col,
+        .row = source_geometry.source_search_or_rule_row,
+    }).?.style.bg.eql(theme.Palette.default().color(.selection_action_bg)));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = actions.copy.?.col + actions.copy.?.width,
+        .row = source_geometry.source_search_or_rule_row,
+    }).?.style.bg.eql(.default));
 }
 
 test "repository source match overlay remains distinct on the cursor line" {
@@ -1446,8 +1596,14 @@ test "repository source match overlay remains distinct on the cursor line" {
     try drawSource(&test_surface.surface, &document, null, null, .{ .focus = .source, .source_cursor = 0 }, search, null, palette);
     const first = source_geometry.source_body_first_row;
     const geometry = source_geometry.SourceGeometry.init(test_surface.surface.size(), &document, true);
-    const match_cell = test_surface.surface.readCell(geometry.text_col + 4, first) orelse return error.ExpectedMatchCell;
-    const plain_cell = test_surface.surface.readCell(geometry.text_col, first) orelse return error.ExpectedPlainCell;
+    const match_cell = test_surface.surface.readCell(.{
+        .col = geometry.text_col + 4,
+        .row = first,
+    }) orelse return error.ExpectedMatchCell;
+    const plain_cell = test_surface.surface.readCell(.{
+        .col = geometry.text_col,
+        .row = first,
+    }) orelse return error.ExpectedPlainCell;
     try std.testing.expect(match_cell.style.fg.eql(palette.color(.warning)));
     try std.testing.expect(match_cell.style.bold);
     try std.testing.expect(match_cell.style.bg.eql(palette.color(.pane_cursor_bg)));
@@ -1483,10 +1639,22 @@ test "repository source syntax uses neutral styles below the search overlay" {
     try drawSource(&syntax_surface.surface, &document, &spans, null, .{ .focus = .source }, .{}, null, palette);
     const first = source_geometry.source_body_first_row;
     const geometry = source_geometry.SourceGeometry.init(syntax_surface.surface.size(), &document, true);
-    const keyword_cell = syntax_surface.surface.readCell(geometry.text_col, first) orelse return error.ExpectedKeywordCell;
-    const plain_cell = syntax_surface.surface.readCell(geometry.text_col + 6, first) orelse return error.ExpectedPlainCell;
-    const comment_cell = syntax_surface.surface.readCell(geometry.text_col, first + 1) orelse return error.ExpectedCommentCell;
-    const foreground_cell = syntax_surface.surface.readCell(geometry.text_col, first + 2) orelse return error.ExpectedForegroundCell;
+    const keyword_cell = syntax_surface.surface.readCell(.{
+        .col = geometry.text_col,
+        .row = first,
+    }) orelse return error.ExpectedKeywordCell;
+    const plain_cell = syntax_surface.surface.readCell(.{
+        .col = geometry.text_col + 6,
+        .row = first,
+    }) orelse return error.ExpectedPlainCell;
+    const comment_cell = syntax_surface.surface.readCell(.{
+        .col = geometry.text_col,
+        .row = first + 1,
+    }) orelse return error.ExpectedCommentCell;
+    const foreground_cell = syntax_surface.surface.readCell(.{
+        .col = geometry.text_col,
+        .row = first + 2,
+    }) orelse return error.ExpectedForegroundCell;
     try std.testing.expectEqual(palette.color(.syntax_keyword), keyword_cell.style.fg);
     try std.testing.expectEqual(palette.color(.foreground), plain_cell.style.fg);
     try std.testing.expectEqual(palette.color(.syntax_comment), comment_cell.style.fg);
@@ -1501,7 +1669,10 @@ test "repository source syntax uses neutral styles below the search overlay" {
     try drawSource(&search_surface.surface, &document, &spans, null, .{ .focus = .source }, .{
         .match = .{ .line = 0, .start = 0, .end = 5 },
     }, null, palette);
-    const match_cell = search_surface.surface.readCell(geometry.text_col, first) orelse return error.ExpectedMatchCell;
+    const match_cell = search_surface.surface.readCell(.{
+        .col = geometry.text_col,
+        .row = first,
+    }) orelse return error.ExpectedMatchCell;
     try std.testing.expectEqual(palette.color(.warning), match_cell.style.fg);
 }
 
@@ -1573,15 +1744,27 @@ test "repository source focus dims change markers while preserving text styles" 
         .{ .col = geometry.text_col + 12, .row = body_row, .role = .foreground },
     };
     for (points) |point| {
-        const active_cell = active.surface.readCell(point.col, point.row) orelse return error.ExpectedActiveSourceCell;
-        const inactive_cell = inactive.surface.readCell(point.col, point.row) orelse return error.ExpectedInactiveSourceCell;
+        const active_cell = active.surface.readCell(.{
+            .col = point.col,
+            .row = point.row,
+        }) orelse return error.ExpectedActiveSourceCell;
+        const inactive_cell = inactive.surface.readCell(.{
+            .col = point.col,
+            .row = point.row,
+        }) orelse return error.ExpectedInactiveSourceCell;
         try std.testing.expect(active_cell.style.fg.eql(palette.color(point.role)));
         try std.testing.expect(inactive_cell.style.fg.eql(palette.color(point.role)));
         try std.testing.expect(!active_cell.style.dim);
         try std.testing.expectEqual(point.inactive_dim, inactive_cell.style.dim);
     }
-    try std.testing.expect(active.surface.readCell(geometry.text_col + 6, body_row).?.style.bold);
-    try std.testing.expect(inactive.surface.readCell(geometry.text_col + 6, body_row).?.style.bold);
+    try std.testing.expect(active.surface.readCell(.{
+        .col = geometry.text_col + 6,
+        .row = body_row,
+    }).?.style.bold);
+    try std.testing.expect(inactive.surface.readCell(.{
+        .col = geometry.text_col + 6,
+        .row = body_row,
+    }).?.style.bold);
 }
 
 test "repository source cursor row composes semantic overlays and active-only background" {
@@ -1635,16 +1818,40 @@ test "repository source cursor row composes semantic overlays and active-only ba
 
     const geometry = source_geometry.SourceGeometry.init(active.surface.size(), &document, true);
     const cursor_row = geometry.body_first_row;
-    const cursor = active.surface.readCell(geometry.cursor_col, cursor_row) orelse return error.ExpectedCursorMarker;
-    const gutter = active.surface.readCell(geometry.gutter_col, cursor_row) orelse return error.ExpectedCursorGutter;
-    const line_number = active.surface.readCell(geometry.line_number_col, cursor_row) orelse return error.ExpectedCursorLineNumber;
-    const keyword = active.surface.readCell(geometry.text_col, cursor_row) orelse return error.ExpectedCursorKeyword;
-    const searched = active.surface.readCell(geometry.text_col + 6, cursor_row) orelse return error.ExpectedCursorSearch;
-    const selected = active.surface.readCell(geometry.text_col + 12, cursor_row) orelse return error.ExpectedCursorSelection;
-    const trailing = active.surface.readCell(29, cursor_row) orelse return error.ExpectedCursorTrailingCell;
-    const non_current_line_number = active.surface.readCell(geometry.line_number_col, cursor_row + 1) orelse
+    const cursor = active.surface.readCell(.{
+        .col = geometry.cursor_col,
+        .row = cursor_row,
+    }) orelse return error.ExpectedCursorMarker;
+    const gutter = active.surface.readCell(.{
+        .col = geometry.gutter_col,
+        .row = cursor_row,
+    }) orelse return error.ExpectedCursorGutter;
+    const line_number = active.surface.readCell(.{
+        .col = geometry.line_number_col,
+        .row = cursor_row,
+    }) orelse return error.ExpectedCursorLineNumber;
+    const keyword = active.surface.readCell(.{
+        .col = geometry.text_col,
+        .row = cursor_row,
+    }) orelse return error.ExpectedCursorKeyword;
+    const searched = active.surface.readCell(.{
+        .col = geometry.text_col + 6,
+        .row = cursor_row,
+    }) orelse return error.ExpectedCursorSearch;
+    const selected = active.surface.readCell(.{
+        .col = geometry.text_col + 12,
+        .row = cursor_row,
+    }) orelse return error.ExpectedCursorSelection;
+    const trailing = active.surface.readCell(.{
+        .col = 29,
+        .row = cursor_row,
+    }) orelse return error.ExpectedCursorTrailingCell;
+    const non_current_line_number = active.surface.readCell(.{
+        .col = geometry.line_number_col,
+        .row = cursor_row + 1,
+    }) orelse
         return error.ExpectedNonCurrentLineNumber;
-    try active.expectCellText(geometry.cursor_col, cursor_row, "▌");
+    try active.expectCellText(.{ .col = geometry.cursor_col, .row = cursor_row }, "▌");
     try std.testing.expect(cursor.style.fg.eql(palette.color(.diff_cursor)));
     try std.testing.expect(cursor.style.bold);
     try std.testing.expect(!cursor.style.dim);
@@ -1663,7 +1870,10 @@ test "repository source cursor row composes semantic overlays and active-only ba
     try std.testing.expect(selected.style.fg.eql(palette.color(.foreground)));
     try std.testing.expect(selected.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(!selected.style.bg.eql(palette.color(.diff_cursor)));
-    try std.testing.expect(!active.surface.readCell(0, cursor_row + 1).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try std.testing.expect(!active.surface.readCell(.{
+        .col = 0,
+        .row = cursor_row + 1,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
 
     var inactive: chasen.testing.TestSurface = undefined;
     try inactive.init(30, 5);
@@ -1685,13 +1895,19 @@ test "repository source cursor row composes semantic overlays and active-only ba
         .{ .col = geometry.text_col, .role = .syntax_keyword },
         .{ .col = geometry.text_col + 6, .role = .warning },
     }) |point| {
-        const cell = inactive.surface.readCell(point.col, cursor_row) orelse return error.ExpectedInactiveCursorCell;
+        const cell = inactive.surface.readCell(.{
+            .col = point.col,
+            .row = cursor_row,
+        }) orelse return error.ExpectedInactiveCursorCell;
         try std.testing.expect(cell.style.fg.eql(palette.color(point.role)));
         try std.testing.expectEqual(point.inactive_dim, cell.style.dim);
         try std.testing.expect(!cell.style.bg.eql(palette.color(.pane_cursor_bg)));
     }
-    try inactive.expectCellText(geometry.cursor_col, cursor_row, "▌");
-    try std.testing.expect(!inactive.surface.readCell(29, cursor_row).?.style.bg.eql(palette.color(.pane_cursor_bg)));
+    try inactive.expectCellText(.{ .col = geometry.cursor_col, .row = cursor_row }, "▌");
+    try std.testing.expect(!inactive.surface.readCell(.{
+        .col = 29,
+        .row = cursor_row,
+    }).?.style.bg.eql(palette.color(.pane_cursor_bg)));
 }
 
 test "repository source row style preserves intrinsic flags while gating cursor background" {
@@ -1755,9 +1971,18 @@ test "repository selection background composes after cursor syntax and search st
     );
 
     const geometry = source_geometry.SourceGeometry.init(test_surface.surface.size(), &document, true);
-    const keyword = test_surface.surface.readCell(geometry.text_col, geometry.body_first_row) orelse return error.ExpectedKeywordCell;
-    const searched = test_surface.surface.readCell(geometry.text_col + 6, geometry.body_first_row) orelse return error.ExpectedSearchCell;
-    const plain = test_surface.surface.readCell(geometry.text_col + 12, geometry.body_first_row) orelse return error.ExpectedPlainCell;
+    const keyword = test_surface.surface.readCell(.{
+        .col = geometry.text_col,
+        .row = geometry.body_first_row,
+    }) orelse return error.ExpectedKeywordCell;
+    const searched = test_surface.surface.readCell(.{
+        .col = geometry.text_col + 6,
+        .row = geometry.body_first_row,
+    }) orelse return error.ExpectedSearchCell;
+    const plain = test_surface.surface.readCell(.{
+        .col = geometry.text_col + 12,
+        .row = geometry.body_first_row,
+    }) orelse return error.ExpectedPlainCell;
     try std.testing.expectEqual(palette.color(.syntax_keyword), keyword.style.fg);
     try std.testing.expectEqual(palette.color(.warning), searched.style.fg);
     try std.testing.expect(searched.style.bold);
@@ -1766,7 +1991,10 @@ test "repository selection background composes after cursor syntax and search st
     try std.testing.expect(searched.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(plain.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(!plain.style.bg.eql(palette.color(.diff_cursor)));
-    const trailing = test_surface.surface.readCell(29, geometry.body_first_row) orelse return error.ExpectedCursorTrailingCell;
+    const trailing = test_surface.surface.readCell(.{
+        .col = 29,
+        .row = geometry.body_first_row,
+    }) orelse return error.ExpectedCursorTrailingCell;
     try std.testing.expect(trailing.style.bg.eql(palette.color(.pane_cursor_bg)));
 }
 
@@ -1794,24 +2022,39 @@ test "repository wrap draws continuation syntax search selection and narrow repl
     defer surface.deinit();
     var viewer: model.ViewerState = .{ .focus = .source, .line_wrap = true };
     try drawSource(&surface.surface, &document, &spans, null, viewer, .{ .match = document.findNext("needle", null) }, live, palette);
-    try surface.expectCellText(4, 4, "界");
-    try surface.expectCellText(4, 5, "n");
-    try surface.expectCellText(2, 4, " ");
-    try surface.expectCellText(0, 3, "▌");
-    try surface.expectCellText(0, 4, " ");
-    try std.testing.expectEqual(palette.color(.syntax_keyword), surface.surface.readCell(4, 4).?.style.fg);
-    try std.testing.expectEqual(palette.color(.warning), surface.surface.readCell(4, 5).?.style.fg);
-    try std.testing.expectEqual(palette.color(.diff_selection_bg), surface.surface.readCell(4, 5).?.style.bg);
+    try surface.expectCellText(.{ .col = 4, .row = 4 }, "界");
+    try surface.expectCellText(.{ .col = 4, .row = 5 }, "n");
+    try surface.expectCellText(.{ .col = 2, .row = 4 }, " ");
+    try surface.expectCellText(.{ .col = 0, .row = 3 }, "▌");
+    try surface.expectCellText(.{ .col = 0, .row = 4 }, " ");
+    try std.testing.expectEqual(
+        palette.color(.syntax_keyword),
+        surface.surface.readCell(.{ .col = 4, .row = 4 }).?.style.fg,
+    );
+    try std.testing.expectEqual(
+        palette.color(.warning),
+        surface.surface.readCell(.{ .col = 4, .row = 5 }).?.style.fg,
+    );
+    try std.testing.expectEqual(
+        palette.color(.diff_selection_bg),
+        surface.surface.readCell(.{ .col = 4, .row = 5 }).?.style.bg,
+    );
     var narrow: chasen.testing.TestSurface = undefined;
     try narrow.init(5, 5);
     defer narrow.deinit();
     viewer.source_vertical_scroll = .{ .intra = .{ .byte = 4, .fingerprint = document.fingerprint } };
     try drawSource(&narrow.surface, &document, &spans, null, viewer, .{}, live, palette);
-    try narrow.expectCellText(4, 3, "�");
-    try narrow.expectCellText(0, 3, "▌");
-    try narrow.expectCellText(2, 3, " ");
-    try std.testing.expectEqual(palette.color(.syntax_keyword), narrow.surface.readCell(4, 3).?.style.fg);
-    try std.testing.expectEqual(palette.color(.diff_selection_bg), narrow.surface.readCell(4, 3).?.style.bg);
+    try narrow.expectCellText(.{ .col = 4, .row = 3 }, "�");
+    try narrow.expectCellText(.{ .col = 0, .row = 3 }, "▌");
+    try narrow.expectCellText(.{ .col = 2, .row = 3 }, " ");
+    try std.testing.expectEqual(
+        palette.color(.syntax_keyword),
+        narrow.surface.readCell(.{ .col = 4, .row = 3 }).?.style.fg,
+    );
+    try std.testing.expectEqual(
+        palette.color(.diff_selection_bg),
+        narrow.surface.readCell(.{ .col = 4, .row = 3 }).?.style.bg,
+    );
 }
 
 test "repository selection whole-line style covers gutter numbers body and trailing cells" {
@@ -1843,7 +2086,10 @@ test "repository selection whole-line style covers gutter numbers body and trail
         .{ .col = 0, .row = geometry.body_first_row + 1 },
         .{ .col = 19, .row = geometry.body_first_row + 1 },
     }) |point| {
-        const cell = test_surface.surface.readCell(point.col, point.row) orelse return error.ExpectedSelectedCell;
+        const cell = test_surface.surface.readCell(.{
+            .col = point.col,
+            .row = point.row,
+        }) orelse return error.ExpectedSelectedCell;
         try std.testing.expect(cell.style.bg.eql(palette.color(.diff_selection_bg)));
     }
 }
@@ -1885,13 +2131,22 @@ test "repository retained selection keeps source rows fixed and shares its backg
     );
 
     const first = source_geometry.source_body_first_row;
-    try std.testing.expect(test_surface.surface.readCell(0, first).?.style.bg.eql(palette.color(.diff_selection_bg)));
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = 0,
+        .row = first,
+    }).?.style.bg.eql(palette.color(.diff_selection_bg)));
     const geometry = source_geometry.SourceGeometry.init(test_surface.surface.size(), &document, true);
-    const live_cell = test_surface.surface.readCell(geometry.text_col, first) orelse return error.ExpectedLiveSelectionCell;
+    const live_cell = test_surface.surface.readCell(.{
+        .col = geometry.text_col,
+        .row = first,
+    }) orelse return error.ExpectedLiveSelectionCell;
     try std.testing.expect(live_cell.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(!live_cell.style.bg.eql(palette.color(.diff_cursor)));
-    try std.testing.expect(test_surface.surface.readCell(0, first + 1).?.style.bg.eql(palette.color(.diff_selection_bg)));
-    try test_surface.expectCellText(geometry.line_number_col, first + 2, "3");
+    try std.testing.expect(test_surface.surface.readCell(.{
+        .col = 0,
+        .row = first + 1,
+    }).?.style.bg.eql(palette.color(.diff_selection_bg)));
+    try test_surface.expectCellText(.{ .col = geometry.line_number_col, .row = first + 2 }, "3");
 
     const snapshot = try test_surface.snapshot(allocator);
     defer allocator.free(snapshot);
@@ -1933,9 +2188,15 @@ test "repository keyboard line selection hides prior retained presentation until
     );
 
     const geometry = source_geometry.SourceGeometry.init(test_surface.surface.size(), &document, true);
-    const prior_cell = test_surface.surface.readCell(geometry.text_col, geometry.body_first_row) orelse
+    const prior_cell = test_surface.surface.readCell(.{
+        .col = geometry.text_col,
+        .row = geometry.body_first_row,
+    }) orelse
         return error.ExpectedPriorCell;
-    const active_cell = test_surface.surface.readCell(geometry.text_col, geometry.body_first_row + 2) orelse
+    const active_cell = test_surface.surface.readCell(.{
+        .col = geometry.text_col,
+        .row = geometry.body_first_row + 2,
+    }) orelse
         return error.ExpectedActiveCell;
     try std.testing.expect(!prior_cell.style.bg.eql(palette.color(.diff_selection_bg)));
     try std.testing.expect(active_cell.style.bg.eql(palette.color(.diff_selection_bg)));
@@ -1984,7 +2245,10 @@ test "repository source syntax projection visits dense line and spans only once"
     try std.testing.expectEqual(@as(usize, 80), stats.segments_visited);
     try std.testing.expect(stats.spans_advanced <= count);
     try std.testing.expectEqual(@as(usize, 80), stats.cells_restyled);
-    try std.testing.expectEqual(theme.Palette.default().color(.accent), test_surface.surface.readCell(79, 0).?.style.fg);
+    try std.testing.expectEqual(
+        theme.Palette.default().color(.accent),
+        test_surface.surface.readCell(.{ .col = 79, .row = 0 }).?.style.fg,
+    );
 }
 
 test "repository source syntax projection preserves tab and clipped-wide cells" {
@@ -2002,18 +2266,36 @@ test "repository source syntax projection preserves tab and clipped-wide cells" 
     const projection = try text_projection.Projection.init(line, .{ .tab_width = repository_tab_width });
     drawProjectedLine(&tab_surface.surface, 0, 0, .{ .projected = projection.visibleSegments(1, 3) }, .{});
     applySyntaxLineStyles(&tab_surface.surface, 0, 0, .{ .projected = projection.visibleSegments(1, 3) }, .{ .spans = &spans }, .{}, palette, null);
-    try std.testing.expectEqual(palette.color(.accent), tab_surface.surface.readCell(0, 0).?.style.fg);
-    try std.testing.expectEqual(palette.color(.accent), tab_surface.surface.readCell(2, 0).?.style.fg);
+    try std.testing.expectEqual(
+        palette.color(.accent),
+        tab_surface.surface.readCell(.{ .col = 0, .row = 0 }).?.style.fg,
+    );
+    try std.testing.expectEqual(
+        palette.color(.accent),
+        tab_surface.surface.readCell(.{ .col = 2, .row = 0 }).?.style.fg,
+    );
 
     var wide_surface: chasen.testing.TestSurface = undefined;
     try wide_surface.init(2, 1);
     defer wide_surface.deinit();
     drawProjectedLine(&wide_surface.surface, 0, 0, .{ .projected = projection.visibleSegments(5, 2) }, .{});
     applySyntaxLineStyles(&wide_surface.surface, 0, 0, .{ .projected = projection.visibleSegments(5, 2) }, .{ .spans = &spans }, .{}, palette, null);
-    try std.testing.expectEqualStrings(" ", wide_surface.surface.readCell(0, 0).?.char.grapheme);
-    try std.testing.expectEqual(palette.color(.success), wide_surface.surface.readCell(0, 0).?.style.fg);
-    try std.testing.expectEqualStrings("x", wide_surface.surface.readCell(1, 0).?.char.grapheme);
-    try std.testing.expectEqual(palette.color(.warning), wide_surface.surface.readCell(1, 0).?.style.fg);
+    try std.testing.expectEqualStrings(" ", wide_surface.surface.readCell(.{
+        .col = 0,
+        .row = 0,
+    }).?.char.grapheme);
+    try std.testing.expectEqual(
+        palette.color(.success),
+        wide_surface.surface.readCell(.{ .col = 0, .row = 0 }).?.style.fg,
+    );
+    try std.testing.expectEqualStrings("x", wide_surface.surface.readCell(.{
+        .col = 1,
+        .row = 0,
+    }).?.char.grapheme);
+    try std.testing.expectEqual(
+        palette.color(.warning),
+        wide_surface.surface.readCell(.{ .col = 1, .row = 0 }).?.style.fg,
+    );
 }
 
 test "repository file search shows the input cursor and scrolls long queries" {
@@ -2028,7 +2310,7 @@ test "repository file search shows the input cursor and scrolls long queries" {
         try std.testing.expect(test_surface.screen.cursor_vis);
         try std.testing.expectEqual(@as(u16, 0), test_surface.screen.cursor.row);
         try std.testing.expectEqual(@as(u16, if (cursor == 10) 23 else 22), test_surface.screen.cursor.col);
-        try test_surface.expectCellText(20, 0, if (cursor == 10) "h" else "a");
+        try test_surface.expectCellText(.{ .col = 20, .row = 0 }, if (cursor == 10) "h" else "a");
     }
 }
 
@@ -2068,7 +2350,10 @@ test "repository file search keeps a focused result visible in a short pane" {
     defer allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "file-5.zig") != null);
     try std.testing.expectEqual(search.matches[5], search.selectedNode().?);
-    const focused_cell = test_surface.surface.readCell(1, 3) orelse return error.ExpectedFocusedFile;
+    const focused_cell = test_surface.surface.readCell(.{
+        .col = 1,
+        .row = 3,
+    }) orelse return error.ExpectedFocusedFile;
     try std.testing.expectEqual(theme.Palette.default().boldStyle(.prompt), focused_cell.style);
 }
 
@@ -2155,8 +2440,14 @@ test "repository file search takeover suppresses and restores tree cursor backgr
     try test_surface.init(size.width, size.height);
     defer test_surface.deinit();
     try view(.{ .page_state = &state, .palette = palette }, &test_surface.surface);
-    const initial_alpha = test_surface.surface.readCell(2, alpha_row) orelse return error.ExpectedAlphaFile;
-    const initial_alpha_trailing = test_surface.surface.readCell(layout.tree_width - 1, alpha_row) orelse
+    const initial_alpha = test_surface.surface.readCell(.{
+        .col = 2,
+        .row = alpha_row,
+    }) orelse return error.ExpectedAlphaFile;
+    const initial_alpha_trailing = test_surface.surface.readCell(.{
+        .col = layout.tree_width - 1,
+        .row = alpha_row,
+    }) orelse
         return error.ExpectedAlphaTrailingCell;
     try std.testing.expect(initial_alpha.style.bg.eql(palette.color(.pane_cursor_bg)));
     try std.testing.expect(initial_alpha_trailing.style.bg.eql(palette.color(.pane_cursor_bg)));
@@ -2167,10 +2458,19 @@ test "repository file search takeover suppresses and restores tree cursor backgr
     const retained_tree_cursor = state.viewer.tree_cursor;
     test_surface.surface.clearAll();
     try view(.{ .page_state = &state, .palette = palette }, &test_surface.surface);
-    const search_alpha = test_surface.surface.readCell(2, alpha_row) orelse return error.ExpectedAlphaFile;
-    const search_alpha_trailing = test_surface.surface.readCell(layout.tree_width - 1, alpha_row) orelse
+    const search_alpha = test_surface.surface.readCell(.{
+        .col = 2,
+        .row = alpha_row,
+    }) orelse return error.ExpectedAlphaFile;
+    const search_alpha_trailing = test_surface.surface.readCell(.{
+        .col = layout.tree_width - 1,
+        .row = alpha_row,
+    }) orelse
         return error.ExpectedAlphaTrailingCell;
-    const first_candidate = test_surface.surface.readCell(layout.source_col + 1, 2) orelse
+    const first_candidate = test_surface.surface.readCell(.{
+        .col = layout.source_col + 1,
+        .row = 2,
+    }) orelse
         return error.ExpectedSearchCandidate;
     try std.testing.expect(!search_alpha.style.bg.eql(palette.color(.pane_cursor_bg)));
     try std.testing.expect(!search_alpha_trailing.style.bg.eql(palette.color(.pane_cursor_bg)));
@@ -2182,7 +2482,10 @@ test "repository file search takeover suppresses and restores tree cursor backgr
     try std.testing.expectEqual(@as(usize, 1), state.file_search.focused);
     test_surface.surface.clearAll();
     try view(.{ .page_state = &state, .palette = palette }, &test_surface.surface);
-    const moved_candidate = test_surface.surface.readCell(layout.source_col + 1, 3) orelse
+    const moved_candidate = test_surface.surface.readCell(.{
+        .col = layout.source_col + 1,
+        .row = 3,
+    }) orelse
         return error.ExpectedSearchCandidate;
     try std.testing.expect(moved_candidate.style.fg.eql(palette.color(.prompt)));
     try std.testing.expect(moved_candidate.style.bold);
@@ -2190,7 +2493,10 @@ test "repository file search takeover suppresses and restores tree cursor backgr
     _ = state.applyNavigation(allocator, .cancel_file_search, size);
     test_surface.surface.clearAll();
     try view(.{ .page_state = &state, .palette = palette }, &test_surface.surface);
-    const restored_alpha_trailing = test_surface.surface.readCell(layout.tree_width - 1, alpha_row) orelse
+    const restored_alpha_trailing = test_surface.surface.readCell(.{
+        .col = layout.tree_width - 1,
+        .row = alpha_row,
+    }) orelse
         return error.ExpectedAlphaTrailingCell;
     try std.testing.expect(restored_alpha_trailing.style.bg.eql(palette.color(.pane_cursor_bg)));
 
@@ -2199,7 +2505,10 @@ test "repository file search takeover suppresses and restores tree cursor backgr
     try std.testing.expect(!state.file_search.mode);
     test_surface.surface.clearAll();
     try view(.{ .page_state = &state, .palette = palette }, &test_surface.surface);
-    const empty_accept_alpha_trailing = test_surface.surface.readCell(layout.tree_width - 1, alpha_row) orelse
+    const empty_accept_alpha_trailing = test_surface.surface.readCell(.{
+        .col = layout.tree_width - 1,
+        .row = alpha_row,
+    }) orelse
         return error.ExpectedAlphaTrailingCell;
     try std.testing.expect(empty_accept_alpha_trailing.style.bg.eql(palette.color(.pane_cursor_bg)));
 
@@ -2214,7 +2523,10 @@ test "repository file search takeover suppresses and restores tree cursor backgr
     const beta_row = layout.header_rows + @as(u16, @intCast(beta_visible));
     test_surface.surface.clearAll();
     try view(.{ .page_state = &state, .palette = palette }, &test_surface.surface);
-    const accepted_beta_trailing = test_surface.surface.readCell(layout.tree_width - 1, beta_row) orelse
+    const accepted_beta_trailing = test_surface.surface.readCell(.{
+        .col = layout.tree_width - 1,
+        .row = beta_row,
+    }) orelse
         return error.ExpectedBetaTrailingCell;
     try std.testing.expect(accepted_beta_trailing.style.bg.eql(palette.color(.pane_cursor_bg)));
 
@@ -2225,9 +2537,15 @@ test "repository file search takeover suppresses and restores tree cursor backgr
     try std.testing.expect(state.file_search.no_match);
     test_surface.surface.clearAll();
     try view(.{ .page_state = &state, .palette = palette }, &test_surface.surface);
-    const no_match_beta_trailing = test_surface.surface.readCell(layout.tree_width - 1, beta_row) orelse
+    const no_match_beta_trailing = test_surface.surface.readCell(.{
+        .col = layout.tree_width - 1,
+        .row = beta_row,
+    }) orelse
         return error.ExpectedBetaTrailingCell;
-    const no_match_prompt = test_surface.surface.readCell(layout.source_col + 1, 0) orelse
+    const no_match_prompt = test_surface.surface.readCell(.{
+        .col = layout.source_col + 1,
+        .row = 0,
+    }) orelse
         return error.ExpectedSearchPrompt;
     try std.testing.expect(!no_match_beta_trailing.style.bg.eql(palette.color(.pane_cursor_bg)));
     try std.testing.expect(no_match_prompt.style.fg.eql(palette.color(.prompt)));
@@ -2369,16 +2687,37 @@ test "repository tree cursor background follows active focus and preserves seman
     try active_surface.init(size.width, size.height);
     defer active_surface.deinit();
     try view(.{ .page_state = &state, .palette = palette }, &active_surface.surface);
-    try active_surface.expectCellText(0, 1, " ");
-    try active_surface.expectCellText(1, 1, "F");
-    try active_surface.expectCellText(2, 1, "i");
-    const active_header = active_surface.surface.readCell(1, 1) orelse return error.ExpectedTreeHeader;
-    const active_root = active_surface.surface.readCell(1, root_row) orelse return error.ExpectedRoot;
-    const active_directory = active_surface.surface.readCell(4, directory_row) orelse return error.ExpectedDirectory;
-    const active_added = active_surface.surface.readCell(4, added_row) orelse return error.ExpectedAddedFile;
-    const active_nested = active_surface.surface.readCell(6, nested_row) orelse return error.ExpectedNestedFile;
-    const active_selected = active_surface.surface.readCell(4, selected_row) orelse return error.ExpectedSelectedFile;
-    const active_separator = active_surface.surface.readCell(layout.tree_width, 2) orelse return error.ExpectedTreeSeparator;
+    try active_surface.expectCellText(.{ .col = 0, .row = 1 }, " ");
+    try active_surface.expectCellText(.{ .col = 1, .row = 1 }, "F");
+    try active_surface.expectCellText(.{ .col = 2, .row = 1 }, "i");
+    const active_header = active_surface.surface.readCell(.{
+        .col = 1,
+        .row = 1,
+    }) orelse return error.ExpectedTreeHeader;
+    const active_root = active_surface.surface.readCell(.{
+        .col = 1,
+        .row = root_row,
+    }) orelse return error.ExpectedRoot;
+    const active_directory = active_surface.surface.readCell(.{
+        .col = 4,
+        .row = directory_row,
+    }) orelse return error.ExpectedDirectory;
+    const active_added = active_surface.surface.readCell(.{
+        .col = 4,
+        .row = added_row,
+    }) orelse return error.ExpectedAddedFile;
+    const active_nested = active_surface.surface.readCell(.{
+        .col = 6,
+        .row = nested_row,
+    }) orelse return error.ExpectedNestedFile;
+    const active_selected = active_surface.surface.readCell(.{
+        .col = 4,
+        .row = selected_row,
+    }) orelse return error.ExpectedSelectedFile;
+    const active_separator = active_surface.surface.readCell(.{
+        .col = layout.tree_width,
+        .row = 2,
+    }) orelse return error.ExpectedTreeSeparator;
     try std.testing.expect(active_header.style.fg.eql(palette.color(.accent)));
     try std.testing.expect(active_header.style.bold);
     try std.testing.expect(!active_header.style.dim);
@@ -2398,7 +2737,10 @@ test "repository tree cursor background follows active focus and preserves seman
     try std.testing.expect(!active_selected.style.reverse);
     try std.testing.expect(active_selected.style.bg.eql(palette.color(.pane_cursor_bg)));
     try std.testing.expect(!active_selected.style.dim);
-    const active_selected_trailing = active_surface.surface.readCell(layout.tree_width - 1, selected_row) orelse
+    const active_selected_trailing = active_surface.surface.readCell(.{
+        .col = layout.tree_width - 1,
+        .row = selected_row,
+    }) orelse
         return error.ExpectedSelectedTrailingCell;
     try std.testing.expect(active_selected_trailing.style.fg.eql(palette.color(.diff_modified)));
     try std.testing.expect(active_selected_trailing.style.bold);
@@ -2413,9 +2755,18 @@ test "repository tree cursor background follows active focus and preserves seman
     state.viewer.tree_cursor = 0;
     active_surface.surface.clearAll();
     try view(.{ .page_state = &state, .palette = palette }, &active_surface.surface);
-    const selected_root_gutter = active_surface.surface.readCell(0, root_row) orelse return error.ExpectedRootGutter;
-    const selected_root = active_surface.surface.readCell(1, root_row) orelse return error.ExpectedRoot;
-    const selected_root_trailing = active_surface.surface.readCell(layout.tree_width - 1, root_row) orelse return error.ExpectedRootTrailingCell;
+    const selected_root_gutter = active_surface.surface.readCell(.{
+        .col = 0,
+        .row = root_row,
+    }) orelse return error.ExpectedRootGutter;
+    const selected_root = active_surface.surface.readCell(.{
+        .col = 1,
+        .row = root_row,
+    }) orelse return error.ExpectedRoot;
+    const selected_root_trailing = active_surface.surface.readCell(.{
+        .col = layout.tree_width - 1,
+        .row = root_row,
+    }) orelse return error.ExpectedRootTrailingCell;
     try std.testing.expect(selected_root.style.fg.eql(palette.color(.accent)));
     try std.testing.expect(selected_root.style.bold);
     try std.testing.expect(!selected_root.style.reverse);
@@ -2429,8 +2780,14 @@ test "repository tree cursor background follows active focus and preserves seman
     state.viewer.tree_cursor = directory_visible;
     active_surface.surface.clearAll();
     try view(.{ .page_state = &state, .palette = palette }, &active_surface.surface);
-    const selected_directory = active_surface.surface.readCell(4, directory_row) orelse return error.ExpectedDirectory;
-    const selected_directory_trailing = active_surface.surface.readCell(layout.tree_width - 1, directory_row) orelse
+    const selected_directory = active_surface.surface.readCell(.{
+        .col = 4,
+        .row = directory_row,
+    }) orelse return error.ExpectedDirectory;
+    const selected_directory_trailing = active_surface.surface.readCell(.{
+        .col = layout.tree_width - 1,
+        .row = directory_row,
+    }) orelse
         return error.ExpectedDirectoryTrailingCell;
     try std.testing.expect(selected_directory.style.fg.eql(palette.color(.accent)));
     try std.testing.expect(selected_directory.style.bold);
@@ -2447,16 +2804,37 @@ test "repository tree cursor background follows active focus and preserves seman
     try inactive_surface.init(size.width, size.height);
     defer inactive_surface.deinit();
     try view(.{ .page_state = &state, .palette = palette }, &inactive_surface.surface);
-    try inactive_surface.expectCellText(0, 1, " ");
-    try inactive_surface.expectCellText(1, 1, "F");
-    try inactive_surface.expectCellText(2, 1, "i");
-    const inactive_header = inactive_surface.surface.readCell(1, 1) orelse return error.ExpectedTreeHeader;
-    const inactive_root = inactive_surface.surface.readCell(1, root_row) orelse return error.ExpectedRoot;
-    const inactive_directory = inactive_surface.surface.readCell(4, directory_row) orelse return error.ExpectedDirectory;
-    const inactive_added = inactive_surface.surface.readCell(4, added_row) orelse return error.ExpectedAddedFile;
-    const inactive_nested = inactive_surface.surface.readCell(6, nested_row) orelse return error.ExpectedNestedFile;
-    const inactive_selected = inactive_surface.surface.readCell(4, selected_row) orelse return error.ExpectedSelectedFile;
-    const inactive_separator = inactive_surface.surface.readCell(layout.tree_width, 2) orelse return error.ExpectedTreeSeparator;
+    try inactive_surface.expectCellText(.{ .col = 0, .row = 1 }, " ");
+    try inactive_surface.expectCellText(.{ .col = 1, .row = 1 }, "F");
+    try inactive_surface.expectCellText(.{ .col = 2, .row = 1 }, "i");
+    const inactive_header = inactive_surface.surface.readCell(.{
+        .col = 1,
+        .row = 1,
+    }) orelse return error.ExpectedTreeHeader;
+    const inactive_root = inactive_surface.surface.readCell(.{
+        .col = 1,
+        .row = root_row,
+    }) orelse return error.ExpectedRoot;
+    const inactive_directory = inactive_surface.surface.readCell(.{
+        .col = 4,
+        .row = directory_row,
+    }) orelse return error.ExpectedDirectory;
+    const inactive_added = inactive_surface.surface.readCell(.{
+        .col = 4,
+        .row = added_row,
+    }) orelse return error.ExpectedAddedFile;
+    const inactive_nested = inactive_surface.surface.readCell(.{
+        .col = 6,
+        .row = nested_row,
+    }) orelse return error.ExpectedNestedFile;
+    const inactive_selected = inactive_surface.surface.readCell(.{
+        .col = 4,
+        .row = selected_row,
+    }) orelse return error.ExpectedSelectedFile;
+    const inactive_separator = inactive_surface.surface.readCell(.{
+        .col = layout.tree_width,
+        .row = 2,
+    }) orelse return error.ExpectedTreeSeparator;
     try std.testing.expect(inactive_header.style.fg.eql(palette.color(.accent)));
     try std.testing.expect(inactive_header.style.bold);
     try std.testing.expect(!inactive_header.style.dim);
@@ -2476,7 +2854,10 @@ test "repository tree cursor background follows active focus and preserves seman
     try std.testing.expect(!inactive_selected.style.dim);
     try std.testing.expect(!inactive_selected.style.reverse);
     try std.testing.expect(!inactive_selected.style.bg.eql(palette.color(.pane_cursor_bg)));
-    const inactive_selected_trailing = inactive_surface.surface.readCell(layout.tree_width - 1, selected_row) orelse
+    const inactive_selected_trailing = inactive_surface.surface.readCell(.{
+        .col = layout.tree_width - 1,
+        .row = selected_row,
+    }) orelse
         return error.ExpectedInactiveSelectedTrailingCell;
     try std.testing.expect(!inactive_selected_trailing.style.dim);
     try std.testing.expect(!inactive_selected_trailing.style.reverse);
@@ -2515,13 +2896,13 @@ test "repository empty root renders without disclosure and mouse activation is i
     try expanded_surface.init(full_size.width, full_size.height);
     defer expanded_surface.deinit();
     try view(.{ .page_state = &state, .palette = .default(), .repo_root = "/work/empty-repo" }, &expanded_surface.surface);
-    try expanded_surface.expectCellText(1, 0, "0");
-    try expanded_surface.expectCellText(0, 1, " ");
-    try expanded_surface.expectCellText(1, 1, "F");
-    try expanded_surface.expectCellText(2, 1, "i");
-    try expanded_surface.expectCellText(0, 2, " ");
-    try expanded_surface.expectCellText(1, 2, "e");
-    try expanded_surface.expectCellText(0, 3, "R");
+    try expanded_surface.expectCellText(.{ .col = 1, .row = 0 }, "0");
+    try expanded_surface.expectCellText(.{ .col = 0, .row = 1 }, " ");
+    try expanded_surface.expectCellText(.{ .col = 1, .row = 1 }, "F");
+    try expanded_surface.expectCellText(.{ .col = 2, .row = 1 }, "i");
+    try expanded_surface.expectCellText(.{ .col = 0, .row = 2 }, " ");
+    try expanded_surface.expectCellText(.{ .col = 1, .row = 2 }, "e");
+    try expanded_surface.expectCellText(.{ .col = 0, .row = 3 }, "R");
     const expanded_snapshot = try expanded_surface.snapshot(allocator);
     defer allocator.free(expanded_snapshot);
     try std.testing.expect(std.mem.indexOf(u8, expanded_snapshot, "Files") != null);
@@ -2530,7 +2911,10 @@ test "repository empty root renders without disclosure and mouse activation is i
     try std.testing.expect(std.mem.indexOf(u8, expanded_snapshot, "▾ empty-repo") == null);
     try std.testing.expect(std.mem.indexOf(u8, expanded_snapshot, "Repository has no") != null);
     const expanded_layout = repository_layout.bodyLayout(full_size, state.viewer.tree_width, state.viewer.tree_hidden);
-    const no_file_cell = expanded_surface.surface.readCell(expanded_layout.source_col + 1, source_geometry.source_path_row) orelse
+    const no_file_cell = expanded_surface.surface.readCell(.{
+        .col = expanded_layout.source_col + 1,
+        .row = source_geometry.source_path_row,
+    }) orelse
         return error.ExpectedNoFileSelectedCell;
     try std.testing.expect(no_file_cell.style.fg.eql(theme.Palette.default().color(.muted)));
     try std.testing.expect(!no_file_cell.style.dim);
@@ -2545,19 +2929,19 @@ test "repository empty root renders without disclosure and mouse activation is i
     try after_click_surface.init(full_size.width, full_size.height);
     defer after_click_surface.deinit();
     try view(.{ .page_state = &state, .palette = .default(), .repo_root = "/work/empty-repo" }, &after_click_surface.surface);
-    try after_click_surface.expectCellText(0, 2, " ");
-    try after_click_surface.expectCellText(1, 2, "e");
-    try after_click_surface.expectCellText(0, 3, "R");
+    try after_click_surface.expectCellText(.{ .col = 0, .row = 2 }, " ");
+    try after_click_surface.expectCellText(.{ .col = 1, .row = 2 }, "e");
+    try after_click_surface.expectCellText(.{ .col = 0, .row = 3 }, "R");
 
     const compact_size = chasen.Size{ .width = 60, .height = 3 };
     var compact_surface: chasen.testing.TestSurface = undefined;
     try compact_surface.init(compact_size.width, compact_size.height);
     defer compact_surface.deinit();
     try view(.{ .page_state = &state, .palette = .default(), .repo_root = "/work/empty-repo" }, &compact_surface.surface);
-    try compact_surface.expectCellText(0, 1, " ");
-    try compact_surface.expectCellText(1, 1, "F");
-    try compact_surface.expectCellText(2, 1, "i");
-    try compact_surface.expectCellText(1, 2, "e");
+    try compact_surface.expectCellText(.{ .col = 0, .row = 1 }, " ");
+    try compact_surface.expectCellText(.{ .col = 1, .row = 1 }, "F");
+    try compact_surface.expectCellText(.{ .col = 2, .row = 1 }, "i");
+    try compact_surface.expectCellText(.{ .col = 1, .row = 2 }, "e");
     const compact_snapshot = try compact_surface.snapshot(allocator);
     defer allocator.free(compact_snapshot);
     try std.testing.expect(std.mem.indexOf(u8, compact_snapshot, "empty-repo") != null);
@@ -2567,14 +2951,14 @@ test "repository empty root renders without disclosure and mouse activation is i
     try width_one.init(1, compact_size.height);
     defer width_one.deinit();
     try view(.{ .page_state = &state, .palette = .default(), .repo_root = "/work/empty-repo" }, &width_one.surface);
-    try width_one.expectCellText(0, 2, " ");
+    try width_one.expectCellText(.{ .col = 0, .row = 2 }, " ");
 
     var width_two: chasen.testing.TestSurface = undefined;
     try width_two.init(2, compact_size.height);
     defer width_two.deinit();
     try view(.{ .page_state = &state, .palette = .default(), .repo_root = "/work/empty-repo" }, &width_two.surface);
-    try width_two.expectCellText(0, 1, " ");
-    try width_two.expectCellText(1, 1, "F");
+    try width_two.expectCellText(.{ .col = 0, .row = 1 }, " ");
+    try width_two.expectCellText(.{ .col = 1, .row = 1 }, "F");
 }
 
 test "Repository tree omits duplicate branch row and starts one row earlier" {
@@ -2597,11 +2981,11 @@ test "Repository tree omits duplicate branch row and starts one row earlier" {
     const snapshot = try test_surface.snapshot(allocator);
     defer allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "main ↑0") == null);
-    try test_surface.expectCellText(0, 1, " ");
-    try test_surface.expectCellText(1, 1, "F");
-    try test_surface.expectCellText(2, 1, "i");
-    try test_surface.expectCellText(0, 2, " ");
-    try test_surface.expectCellText(1, 2, "g");
+    try test_surface.expectCellText(.{ .col = 0, .row = 1 }, " ");
+    try test_surface.expectCellText(.{ .col = 1, .row = 1 }, "F");
+    try test_surface.expectCellText(.{ .col = 2, .row = 1 }, "i");
+    try test_surface.expectCellText(.{ .col = 0, .row = 2 }, " ");
+    try test_surface.expectCellText(.{ .col = 1, .row = 2 }, "g");
 
     const layout = repository_layout.bodyLayout(size, state.viewer.tree_width, state.viewer.tree_hidden);
     try std.testing.expectEqual(@as(u16, 2), layout.header_rows);
@@ -2761,18 +3145,18 @@ test "Repository compact tree keeps Files on row one" {
     try width_one.init(1, 3);
     defer width_one.deinit();
     try view(.{ .page_state = &state, .palette = .default() }, &width_one.surface);
-    try width_one.expectCellText(0, 0, " ");
-    try width_one.expectCellText(0, 1, " ");
-    try width_one.expectCellText(0, 2, " ");
+    try width_one.expectCellText(.{ .col = 0, .row = 0 }, " ");
+    try width_one.expectCellText(.{ .col = 0, .row = 1 }, " ");
+    try width_one.expectCellText(.{ .col = 0, .row = 2 }, " ");
 
     var width_two: chasen.testing.TestSurface = undefined;
     try width_two.init(2, 3);
     defer width_two.deinit();
     try view(.{ .page_state = &state, .palette = .default() }, &width_two.surface);
-    try width_two.expectCellText(0, 0, " ");
-    try width_two.expectCellText(0, 1, " ");
-    try width_two.expectCellText(1, 1, "F");
-    try width_two.expectCellText(0, 2, " ");
+    try width_two.expectCellText(.{ .col = 0, .row = 0 }, " ");
+    try width_two.expectCellText(.{ .col = 0, .row = 1 }, " ");
+    try width_two.expectCellText(.{ .col = 1, .row = 1 }, "F");
+    try width_two.expectCellText(.{ .col = 0, .row = 2 }, " ");
 }
 
 test "repository root renders without disclosure and activation preserves opened descendants" {
@@ -2796,40 +3180,48 @@ test "repository root renders without disclosure and activation preserves opened
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "src") != null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "main.zig") == null);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "Loading selected file") != null);
-    try test_surface.expectCellText(0, 1, " ");
-    try test_surface.expectCellText(1, 1, "F");
-    try test_surface.expectCellText(0, 2, " ");
-    try test_surface.expectCellText(1, 2, "g");
+    try test_surface.expectCellText(.{ .col = 0, .row = 1 }, " ");
+    try test_surface.expectCellText(.{ .col = 1, .row = 1 }, "F");
+    try test_surface.expectCellText(.{ .col = 0, .row = 2 }, " ");
+    try test_surface.expectCellText(.{ .col = 1, .row = 2 }, "g");
 
     state.viewer.tree_width = 30;
     var wide_surface: chasen.testing.TestSurface = undefined;
     try wide_surface.init(104, 10);
     defer wide_surface.deinit();
     try view(.{ .page_state = &state, .palette = .default(), .repo_root = "/work/gitframe" }, &wide_surface.surface);
-    try wide_surface.expectCellText(30, 0, "│");
+    try wide_surface.expectCellText(.{ .col = 30, .row = 0 }, "│");
     state.viewer.tree_width = null;
 
     state.viewer.tree_horizontal_scroll = 1;
     test_surface.surface.clearAll();
     try view(.{ .page_state = &state, .palette = .default(), .repo_root = "/work/gitframe" }, &test_surface.surface);
-    try test_surface.expectCellText(0, 2, " ");
-    try test_surface.expectCellText(1, 2, "i");
+    try test_surface.expectCellText(.{ .col = 0, .row = 2 }, " ");
+    try test_surface.expectCellText(.{ .col = 1, .row = 2 }, "i");
     state.viewer.tree_horizontal_scroll = 0;
     const layout = repository_layout.bodyLayout(test_surface.surface.size(), state.viewer.tree_width, state.viewer.tree_hidden);
     try test_surface.expectCellText(
-        layout.tree_width + 2,
-        source_geometry.source_body_first_row,
+        .{ .col = layout.tree_width + 2, .row = source_geometry.source_body_first_row },
         "L",
     );
-    const loading_cell = test_surface.surface.readCell(layout.source_col + 1, source_geometry.source_body_first_row) orelse
+    const loading_cell = test_surface.surface.readCell(.{
+        .col = layout.source_col + 1,
+        .row = source_geometry.source_body_first_row,
+    }) orelse
         return error.ExpectedLoadingCheckpointCell;
     try std.testing.expect(loading_cell.style.fg.eql(theme.Palette.default().color(.muted)));
     try std.testing.expect(!loading_cell.style.dim);
-    const inactive_path_cell = test_surface.surface.readCell(layout.source_col + 1, source_geometry.source_path_row) orelse
+    const inactive_path_cell = test_surface.surface.readCell(.{
+        .col = layout.source_col + 1,
+        .row = source_geometry.source_path_row,
+    }) orelse
         return error.ExpectedInactiveSourcePathCell;
     try std.testing.expect(inactive_path_cell.style.fg.eql(theme.Palette.default().color(.accent)));
     try std.testing.expect(!inactive_path_cell.style.dim);
-    const source_rule = test_surface.surface.readCell(layout.tree_width + 1, source_geometry.source_search_or_rule_row) orelse
+    const source_rule = test_surface.surface.readCell(.{
+        .col = layout.tree_width + 1,
+        .row = source_geometry.source_search_or_rule_row,
+    }) orelse
         return error.ExpectedSourceHeaderRuleCell;
     try std.testing.expectEqualStrings("─", source_rule.char.grapheme);
     try std.testing.expect(source_rule.style.fg.eql(.default));
@@ -2882,7 +3274,13 @@ test "repository source header page view keeps filesystem metadata outside commi
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "modified") == null);
         const body_layout = repository_layout.bodyLayout(test_surface.surface.size(), state.viewer.tree_width, state.viewer.tree_hidden);
         const header_layout = source_header.layout(body_layout.source_width, state.sourceHeaderPresentation().?);
-        try test_surface.expectCellText(body_layout.source_col + header_layout.git.?.region.col, source_geometry.source_path_row, "M");
+        try test_surface.expectCellText(
+            .{
+                .col = body_layout.source_col + header_layout.git.?.region.col,
+                .row = source_geometry.source_path_row,
+            },
+            "M",
+        );
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "2000-02-29 12:34Z") == null);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "commit —") != null);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "second") != null);
@@ -2908,8 +3306,10 @@ test "repository source header page view keeps filesystem metadata outside commi
     test_surface.surface.clearAll();
     try view(.{ .page_state = &state, .palette = .default() }, &test_surface.surface);
     const selected_cell = test_surface.surface.readCell(
-        layout.source_col + geometry.text_col,
-        geometry.body_first_row,
+        .{
+            .col = layout.source_col + geometry.text_col,
+            .row = geometry.body_first_row,
+        },
     ) orelse return error.ExpectedLiveSelectionCell;
     try std.testing.expect(selected_cell.style.bg.eql(theme.Palette.default().color(.diff_selection_bg)));
     try std.testing.expect(!selected_cell.style.bg.eql(theme.Palette.default().color(.diff_cursor)));
@@ -2927,7 +3327,13 @@ test "repository source header page view keeps filesystem metadata outside commi
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "modified") == null);
         const body_layout = repository_layout.bodyLayout(test_surface.surface.size(), state.viewer.tree_width, state.viewer.tree_hidden);
         const header_layout = source_header.layout(body_layout.source_width, state.sourceHeaderPresentation().?);
-        try test_surface.expectCellText(body_layout.source_col + header_layout.git.?.region.col, source_geometry.source_path_row, "M");
+        try test_surface.expectCellText(
+            .{
+                .col = body_layout.source_col + header_layout.git.?.region.col,
+                .row = source_geometry.source_path_row,
+            },
+            "M",
+        );
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "second") != null);
     }
 
@@ -2940,10 +3346,16 @@ test "repository source header page view keeps filesystem metadata outside commi
         defer allocator.free(snapshot);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "Files") == null);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "main.zig") != null);
-        try test_surface.expectCellText(1, source_geometry.source_path_row, "m");
+        try test_surface.expectCellText(.{ .col = 1, .row = source_geometry.source_path_row }, "m");
         const body_layout = repository_layout.bodyLayout(test_surface.surface.size(), state.viewer.tree_width, state.viewer.tree_hidden);
         const header_layout = source_header.layout(body_layout.source_width, state.sourceHeaderPresentation().?);
-        try test_surface.expectCellText(body_layout.source_col + header_layout.git.?.region.col, source_geometry.source_path_row, "M");
+        try test_surface.expectCellText(
+            .{
+                .col = body_layout.source_col + header_layout.git.?.region.col,
+                .row = source_geometry.source_path_row,
+            },
+            "M",
+        );
     }
     _ = state.applyNavigation(allocator, .toggle_tree_visibility, size);
     _ = state.applyNavigation(allocator, .enter_file_search, test_surface.surface.size());
@@ -2980,15 +3392,20 @@ test "repository page anchors inert checkpoint below source header rule" {
 
     const layout = repository_layout.bodyLayout(test_surface.surface.size(), state.viewer.tree_width, state.viewer.tree_hidden);
     try test_surface.expectCellText(
-        layout.tree_width + 2,
-        source_geometry.source_body_first_row,
+        .{ .col = layout.tree_width + 2, .row = source_geometry.source_body_first_row },
         "B",
     );
-    const inert_cell = test_surface.surface.readCell(layout.source_col + 1, source_geometry.source_body_first_row) orelse
+    const inert_cell = test_surface.surface.readCell(.{
+        .col = layout.source_col + 1,
+        .row = source_geometry.source_body_first_row,
+    }) orelse
         return error.ExpectedInertCheckpointCell;
     try std.testing.expect(inert_cell.style.fg.eql(theme.Palette.default().color(.muted)));
     try std.testing.expect(!inert_cell.style.dim);
-    const source_rule = test_surface.surface.readCell(layout.tree_width + 1, source_geometry.source_search_or_rule_row) orelse
+    const source_rule = test_surface.surface.readCell(.{
+        .col = layout.tree_width + 1,
+        .row = source_geometry.source_search_or_rule_row,
+    }) orelse
         return error.ExpectedSourceHeaderRuleCell;
     try std.testing.expectEqualStrings("─", source_rule.char.grapheme);
     try std.testing.expect(source_rule.style.fg.eql(.default));
@@ -3024,10 +3441,16 @@ test "repository filter discoverability header follows effective keymap and clip
         defer allocator.free(snapshot);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "Files [changed]  (F: toggle") != null);
         try std.testing.expect(std.mem.indexOf(u8, snapshot, "2 files") != null);
-        try test_surface.expectCellText(1, 0, "2");
-        try test_surface.expectCellText(27, 1, "e");
-        const mode_cell = test_surface.surface.readCell(1, 1) orelse return error.ExpectedFilterModeCell;
-        const shortcut_cell = test_surface.surface.readCell(19, 1) orelse return error.ExpectedFilterShortcutCell;
+        try test_surface.expectCellText(.{ .col = 1, .row = 0 }, "2");
+        try test_surface.expectCellText(.{ .col = 27, .row = 1 }, "e");
+        const mode_cell = test_surface.surface.readCell(.{
+            .col = 1,
+            .row = 1,
+        }) orelse return error.ExpectedFilterModeCell;
+        const shortcut_cell = test_surface.surface.readCell(.{
+            .col = 19,
+            .row = 1,
+        }) orelse return error.ExpectedFilterShortcutCell;
         const palette: theme.Palette = .default();
         try std.testing.expect(mode_cell.style.fg.eql(palette.color(.accent)));
         try std.testing.expect(mode_cell.style.bold);
@@ -3129,11 +3552,14 @@ test "repository filter discoverability distinguishes loading unavailable and no
         defer test_surface.deinit();
         const palette: theme.Palette = .default();
         try view(.{ .page_state = &state, .palette = palette }, &test_surface.surface);
-        try test_surface.expectCellText(0, 1, " ");
-        try test_surface.expectCellText(1, 1, "F");
-        try test_surface.expectCellText(28, 1, ")");
+        try test_surface.expectCellText(.{ .col = 0, .row = 1 }, " ");
+        try test_surface.expectCellText(.{ .col = 1, .row = 1 }, "F");
+        try test_surface.expectCellText(.{ .col = 28, .row = 1 }, ")");
         const layout = repository_layout.bodyLayout(.{ .width = 120, .height = 8 }, state.viewer.tree_width, state.viewer.tree_hidden);
-        const message_cell = test_surface.surface.readCell(0, layout.header_rows + 1) orelse
+        const message_cell = test_surface.surface.readCell(.{
+            .col = 0,
+            .row = layout.header_rows + 1,
+        }) orelse
             return error.ExpectedChangedFilesMessage;
         try std.testing.expect(message_cell.style.fg.eql(palette.color(.muted)));
         try std.testing.expect(!message_cell.style.dim);

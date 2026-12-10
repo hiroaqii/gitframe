@@ -75,7 +75,7 @@ fn applyCodeRain(surface: *chasen.Surface, progress: f32, frame: u64) void {
     while (row < size.height) : (row += 1) {
         var col: u16 = 0;
         while (col < size.width) {
-            const cell = surface.readCell(col, row) orelse break;
+            const cell = surface.readCell(.{ .col = col, .row = row }) orelse break;
             const width = @min(cellDisplayWidth(surface, cell), size.width - col);
             defer col += width;
             if (progress >= revealThreshold(row, col, size.height)) continue;
@@ -91,7 +91,7 @@ fn applyCodeRain(surface: *chasen.Surface, progress: f32, frame: u64) void {
             while (offset < width) : (offset += 1) {
                 const target = col + offset;
                 if (!shouldRender(progress, frame, row, target, size.height)) continue;
-                surface.writeCell(target, row, .{
+                surface.writeCellBorrowed(.{ .col = target, .row = row }, .{
                     .char = .{ .grapheme = replacement(frame, row, target), .width = 1 },
                     .style = style(progress, frame, row, target, size.height),
                 });
