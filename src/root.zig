@@ -115,6 +115,7 @@ test {
     _ = @import("keymap");
     _ = @import("loaded_diff.zig");
     _ = @import("path_key.zig");
+    _ = @import("process/linux_group.zig");
     _ = @import("process/runner.zig");
     _ = @import("repo/state.zig");
     _ = @import("repo/root_capability.zig");
