@@ -1206,6 +1206,10 @@ pub const Controller = struct {
     }
 
     pub fn invalidateStatusSnapshot(self: Controller) void {
+        // A retry must not pair old status with a source accepted during a failed watch.
+        if (self.page.status_load.isFresh()) {
+            self.page.retained_status_source_revision = self.page.source_session_revision;
+        }
         _ = self.page.status_load.prepare(true);
         self.page.pending_initial_first_visible_selection = false;
     }
@@ -1900,9 +1904,8 @@ pub const Controller = struct {
         return null;
     }
 
-    /// Returns true when the accepted fingerprint recovered a previously
-    /// bannered source failure and its banner was actually cleared: even a
-    /// noop commit changes visible status state in that case.
+    /// Even unchanged input needs a frame when a watch clears a failure
+    /// banner or restores sidebar totals for a replacement source.
     fn commitCanonicalNoop(
         self: Controller,
         allocator: std.mem.Allocator,
@@ -1949,7 +1952,7 @@ pub const Controller = struct {
         var finished_gate = self.page.canonical_publication.?;
         self.page.canonical_publication = null;
         finished_gate.deinit(allocator);
-        return banner_cleared;
+        return banner_cleared or !self.page.retainedStatusMatchesSource();
     }
 
     fn commitCanonicalPrimary(
@@ -2911,7 +2914,10 @@ pub const Controller = struct {
                     .skip_identical => {
                         self.page.status_load.markSuccess();
                         _ = self.page.activation.finishMember(result.identity, .status, .fresh);
-                        return .{ .skip_redraw = true, .terminal_admitted = true };
+                        return .{
+                            .skip_redraw = self.page.retainedStatusMatchesSource(),
+                            .terminal_admitted = true,
+                        };
                     },
                     .replace_action_cursor,
                     .replace_pending_initial_selection,
@@ -6893,6 +6899,37 @@ test "old repository read generated syntax terminal drains without decorating re
     try std.testing.expect(applied.skip_redraw);
     try std.testing.expect(page.changes_projection.syntax_pending == null);
     try std.testing.expect(bundle.decoration == .eligible);
+}
+
+test "changes sidebar redraws on identical status after a failed watch replaced the source" {
+    const allocator = std.testing.allocator;
+    var page: changes_page.ChangesPageState = .{ .source_session_revision = 5 };
+    defer page.deinit(allocator);
+    var initial = try git_status.StatusBundle.parseOwned(allocator, " M a\x00");
+    try page.git_status.replace("/repo", &initial);
+    var status_message = @import("../../state.zig").StatusMessage{};
+    const controller = testController(&page, &status_message, .unstaged);
+
+    controller.invalidateStatusSnapshot();
+    controller.advanceSourceSessionRevision(allocator);
+    page.status_load.markFailure(true);
+    for ([_]bool{ false, true }) |skip_redraw| {
+        const cycle = page.auto_reload.beginCycle(true).?;
+        controller.invalidateStatusSnapshot();
+        page.status_load.begin(cycle, .{});
+        try std.testing.expect(page.auto_reload.markMemberStarted(cycle, .status));
+        var finished: app_load.StatusLoadFinished = .{
+            .identity = page.activation.currentIdentity().?,
+            .generation = page.status_load.generation,
+            .background_cycle_id = cycle,
+            .repo_root = try allocator.dupe(u8, "/repo"),
+            .result = .{ .loaded = try git_status.StatusBundle.parseOwned(allocator, " M a\x00") },
+        };
+        defer finished.deinit(allocator);
+        const applied = try controller.applyStatusFinished(allocator, &finished, false);
+        try std.testing.expect(page.status_load.isFresh());
+        try std.testing.expectEqual(skip_redraw, applied.skip_redraw);
+    }
 }
 
 test "status line stats change invalidates retained projection cache" {

@@ -215,6 +215,8 @@ pub const ChangesPageState = struct {
     /// invalid candidate basis, so the first accepted namespace starts at one.
     accepted_sidebar_revision: u64 = 1,
     status_snapshot_revision: u64 = 0,
+    /// The last source displayed with fresh status before a refresh started.
+    retained_status_source_revision: u64 = 0,
     pending_display_navigation_restore: ?PendingDisplayNavigationRestore = null,
     display_navigation_input_revision: u64 = 0,
     git_status: git_status.GitStatusState = .{},
@@ -232,6 +234,10 @@ pub const ChangesPageState = struct {
     selection_generation: u64 = 0,
     /// Non-zero semantic generation of the selected body's source-row map.
     selection_layout_revision: u64 = 1,
+
+    pub fn retainedStatusMatchesSource(self: *const ChangesPageState) bool {
+        return self.retained_status_source_revision == self.source_session_revision;
+    }
 
     pub fn advanceSelectionLayoutRevision(self: *ChangesPageState) void {
         self.selection_layout_revision +%= 1;

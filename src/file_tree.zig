@@ -135,8 +135,52 @@ pub const Node = struct {
     }
 };
 
+/// Totals cover the whole tree, independent of folds and display filters.
+/// A staged or mixed row can need a body outside the primary diff. Only one
+/// such body is displayed at a time, so two missing counts cannot be resolved.
+pub const ChangesSummary = struct {
+    files: usize,
+    known_hunks: usize = 0,
+    deferred: union(enum) {
+        none,
+        one: context.SelectedTarget,
+        multiple,
+    } = .none,
+
+    fn include(self: *ChangesSummary, row: RowSource, document: diff_parser.DiffDocument) void {
+        const target: context.SelectedTarget = switch (row.target) {
+            .diff_file => |index| switch (row.stage_presence) {
+                .mixed, .staged_only => .{ .diff_file = index },
+                else => {
+                    self.known_hunks += document.files[index].hunks.len;
+                    return;
+                },
+            },
+            .status_entry => |index| .{ .status_only = index },
+            .repo_root, .directory => unreachable,
+        };
+        self.deferred = if (self.deferred == .none) .{ .one = target } else .multiple;
+    }
+
+    pub fn totalHunks(
+        self: ChangesSummary,
+        selected: ?context.SelectedTarget,
+        displayed_hunks: ?usize,
+    ) ?usize {
+        switch (self.deferred) {
+            .none => return self.known_hunks,
+            .multiple => return null,
+            .one => |target| {
+                if (!std.meta.eql(target, selected orelse return null)) return null;
+                return self.known_hunks + (displayed_hunks orelse return null);
+            },
+        }
+    }
+};
+
 pub const FileTree = struct {
     nodes: []const Node,
+    changes_summary: ?ChangesSummary = null,
 
     pub fn selectedNodeIndex(self: FileTree, file_index: usize) ?usize {
         for (self.nodes, 0..) |node, index| {
@@ -328,7 +372,12 @@ pub fn buildWithOptions(
     var directory_index: DirectoryIndex = .empty;
     defer directory_index.deinit(allocator);
 
+    var summary: ?ChangesSummary = if (status_document != null)
+        .{ .files = rows.items.len }
+    else
+        null;
     for (rows.items) |row| {
+        if (summary) |*counts| counts.include(row, document);
         try ensureDirectoryNodes(allocator, &nodes, &directory_index, row.path, row.stats);
         try checkNodeCapacity(nodes.items.len);
         try nodes.append(allocator, .{
@@ -348,7 +397,7 @@ pub fn buildWithOptions(
     try sortNodesForDisplay(allocator, &nodes);
     if (options.root) |root| try prependRootNode(allocator, &nodes, root.name, status_document);
 
-    return .{ .nodes = try nodes.toOwnedSlice(allocator) };
+    return .{ .nodes = try nodes.toOwnedSlice(allocator), .changes_summary = summary };
 }
 
 fn rowPathLessThan(_: void, lhs: RowSource, rhs: RowSource) bool {

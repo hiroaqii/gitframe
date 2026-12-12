@@ -206,6 +206,12 @@ files. These marks track your review during the current session; they do
 not stage files or create commits. `F` cycles the file filter. If files seem
 to be missing, check both the filter and whether reviewed files are hidden.
 
+The Changes sidebar totals include hidden files and both staged and unstaged
+changes. Both totals show `?` until Git status is available. An automatic
+refresh keeps the totals for the previous view while it remains on screen.
+Once the file list is known, a loaded binary diff counts as zero hunks.
+If any file's hunk count is unavailable, the sidebar shows `? hunks`.
+
 Other operations are available from Changes. Push and pull are also available
 from Repository, using the same keys, confirmation, cancellation, and retry flow:
 

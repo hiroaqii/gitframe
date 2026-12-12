@@ -569,6 +569,19 @@ fn drainChangesTasks(app: *App, ctx: *chasen.testing.TestCtx(App.Msg)) !void {
     return error.UnexpectedChangesReloadLoop;
 }
 
+fn drainAndExpectChangesSummary(
+    app: *App,
+    ctx: *chasen.testing.TestCtx(App.Msg),
+    expected: []const u8,
+) !void {
+    try drainChangesTasks(app, ctx);
+    var screen: chasen.testing.TestSurface = undefined;
+    try screen.init(120, 32);
+    defer screen.deinit();
+    try app.view(&screen.surface);
+    try app_test_support.expectSnapshotContains(&screen, expected);
+}
+
 fn initWorkflowChanges(dir: std.Io.Dir) !App {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -586,7 +599,7 @@ fn initWorkflowChanges(dir: std.Io.Dir) !App {
     return app;
 }
 
-test "changes sidebar keeps the second mixed or staged file selected on reload" {
+test "changes sidebar keeps totals when reloading the second mixed or staged file" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -615,18 +628,18 @@ test "changes sidebar keeps the second mixed or staged file selected on reload" 
     for ([_]u21{ 'j', chasen.Key.tab, ' ' }) |key| {
         try app.update(app.handleEvent(.{ .key_press = .{ .codepoint = key } }).?, &ctx.ctx);
     }
-    try drainChangesTasks(&app, &ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "2 files / 3 hunks");
     try checkWorkflowGit(tmp.dir, &.{ "git", "show", ":z" }, "ONE\n" ++ gap ++ "twelve\n");
     try app.update(app.handleEvent(reload).?, &ctx.ctx);
-    try drainChangesTasks(&app, &ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "2 files / 3 hunks");
 
     for ([_]u21{ 'J', ' ' }) |key| {
         try app.update(app.handleEvent(.{ .key_press = .{ .codepoint = key } }).?, &ctx.ctx);
     }
-    try drainChangesTasks(&app, &ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "2 files / 3 hunks");
     try checkWorkflowGit(tmp.dir, &.{ "git", "show", ":z" }, worktree);
     try app.update(app.handleEvent(reload).?, &ctx.ctx);
-    try drainChangesTasks(&app, &ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "2 files / 3 hunks");
     const navigation = changesNavigation(&app).view();
     try std.testing.expectEqualStrings("z", navigation.selectedStagePathKey().?);
 
@@ -634,12 +647,12 @@ test "changes sidebar keeps the second mixed or staged file selected on reload" 
     try app.update(app.handleEvent(reload).?, &ctx.ctx);
     var status = ctx.takeTask(0).?;
     defer status.deinit();
-    try drainChangesTasks(&app, &ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "? files / ? hunks");
     try std.testing.expect(app.pages.changes.status_load.isPending());
     try std.testing.expectEqualStrings("z", navigation.selectedStagePathKey().?);
     try std.testing.expect(navigation.activeCachedDiffProjection() != null);
     try app.update(try status.run(), &ctx.ctx);
-    try drainChangesTasks(&app, &ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "2 files / 3 hunks");
     try std.testing.expectEqualStrings("z", navigation.selectedStagePathKey().?);
 }
 
@@ -669,8 +682,9 @@ test "unstaging the last mixed hunk restores both hunks and targets the same cha
     var ctx: chasen.testing.TestCtx(App.Msg) = undefined;
     ctx.init(allocator, io);
     defer ctx.deinit();
-    try app.update(app.handleEvent(.{ .key_press = .{ .codepoint = 'r' } }).?, &ctx.ctx);
-    try drainChangesTasks(&app, &ctx);
+    const reload = chasen.Event{ .key_press = .{ .codepoint = 'r' } };
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "1 files / 2 hunks");
     const tab = chasen.Event{ .key_press = .{ .codepoint = chasen.Key.tab } };
     try app.update(app.handleEvent(tab).?, &ctx.ctx);
 
@@ -683,16 +697,20 @@ test "unstaging the last mixed hunk restores both hunks and targets the same cha
     const pending = ctx.pendingTaskCount();
     try app.update(app.handleEvent(space).?, &ctx.ctx);
     try std.testing.expectEqual(pending, ctx.pendingTaskCount());
-    try drainChangesTasks(&app, &ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "1 files / 2 hunks");
 
     const view = changesNavigation(&app).view();
     try std.testing.expectEqual(2, view.displayedDiffFile().?.hunks.len);
     try std.testing.expectEqual(0, view.selectedHunkIndex().?);
     try std.testing.expect(view.diffCursorIsVisible());
     try app.update(app.handleEvent(space).?, &ctx.ctx);
-    try drainChangesTasks(&app, &ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "1 files / 2 hunks");
     try checkWorkflowGit(tmp.dir, index, staged);
     const contents = try tmp.dir.readFileAlloc(io, "a", allocator, .limited(4096));
     defer allocator.free(contents);
     try std.testing.expectEqualStrings(worktree, contents);
+
+    try checkWorkflowGit(tmp.dir, &.{ "git", "add", "--", "a" }, null);
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "1 files / 2 hunks");
 }

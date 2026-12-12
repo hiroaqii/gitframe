@@ -81,6 +81,43 @@ pub const Context = struct {
         return self.navigation.displayedChangesBody();
     }
 
+    fn sidebarSummary(self: Context) ?diff_surface_view.SidebarSummary {
+        if (!diff_source.sourceAllowsStageProjection(self.source)) return null;
+        const status = self.page.status_load;
+        if (!status.isFresh()) {
+            // A watch may keep the last complete screen for the same repo.
+            // Never combine a new primary diff with a previous status read.
+            if (status.freshness != .stale_refresh) return .unavailable;
+            if (!self.page.retainedStatusMatchesSource()) return .unavailable;
+            if (status.pending) |pending| {
+                if (pending.origin != .background) return .unavailable;
+            }
+            const root = self.repo_root orelse return .unavailable;
+            const previous = self.page.git_status.repo_root orelse return .unavailable;
+            if (!std.mem.eql(u8, root, previous)) return .unavailable;
+        }
+        const loaded = self.navigation.activeLoadedDiffConst() orelse {
+            if (self.page.git_status.document.entries.len != 0) return .unavailable;
+            return null;
+        };
+        const summary = loaded.tree.changes_summary orelse {
+            if (!status.isFresh()) return .unavailable;
+            return null;
+        };
+        const displayed = if (summary.deferred == .one) self.displayedHunks() else null;
+        const hunks = summary.totalHunks(self.page.viewer.selected_target, displayed);
+        return .init(summary.files, hunks);
+    }
+
+    fn displayedHunks(self: Context) ?usize {
+        if (self.page.changes_projection.hasPending()) return null;
+        // A mixed row may fall back to the unstaged diff alone. Only a verified
+        // projection or a cached staged file accounts for the full row.
+        if (self.navigation.activeHunkAuthority()) |body| return body.display_file.hunks.len;
+        const cached = self.navigation.activeCachedDiffProjection() orelse return null;
+        return cached.loaded.document.files[0].hunks.len;
+    }
+
     pub fn selectedHunkIndex(self: Context) ?usize {
         return self.navigation.selectedHunkIndex();
     }
@@ -167,14 +204,27 @@ pub fn view(app: Context, surface: *chasen.Surface) !void {
     var diff_pane_adapter: ChangesDiffPaneRenderer = .{ .app = app };
     var fetch_key_buffer: [16]u8 = undefined;
     var filter_key_buffer: [16]u8 = undefined;
+    const summary = app.sidebarSummary();
+    const actions = viewNoChangesActionPresentation(app, fetch_key_buffer[0..]);
+    var empty_message: ?diff_surface_view.StateMessage = null;
+    if (app.page.load.state == .empty and summary != null and summary.? == .unavailable) {
+        // An empty unstaged diff cannot rule out staged or untracked files.
+        const pending = app.page.status_load.isPending();
+        empty_message = .{
+            .title = if (pending) "Checking changes" else "Status unavailable",
+            .tone = if (pending) .loading else .warning,
+            .hint = diff_surface_view.noChangesMessage(surface.frameAllocator(), actions).hint,
+        };
+    }
     return diff_surface_view.view(surface, .{
         .state = app.page.readSurface(app.source, app.navigation.layout),
         .palette = app.theme,
         .source_label = app.source_label,
         .repo_root = app.repo_root,
         .file_filter_binding = app.keymap.display(.changed_file_filter, filter_key_buffer[0..]),
-        .no_changes_actions = viewNoChangesActionPresentation(app, fetch_key_buffer[0..]),
-        .empty_message = null,
+        .sidebar_summary = summary,
+        .no_changes_actions = actions,
+        .empty_message = empty_message,
         .diff_pane = diff_pane_adapter.interface(),
     });
 }
@@ -211,6 +261,7 @@ pub fn viewSidebar(app: Context, surface: *chasen.Surface, loaded: loaded_diff.L
         loaded,
         app.repo_root,
         app.keymap.display(.changed_file_filter, filter_key_buffer[0..]),
+        app.sidebarSummary(),
         app.theme,
     );
 }
@@ -946,6 +997,128 @@ test "sidebar renderer owns badges summaries selection styles and horizontal scr
     const snapshot = try narrow.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(snapshot);
     try std.testing.expect(std.mem.indexOf(u8, snapshot, "very_long") != null);
+}
+
+test "changes sidebar waits for status before claiming totals or a clean tree" {
+    var ts: chasen.testing.TestSurface = undefined;
+    try ts.init(104, 12);
+    defer ts.deinit();
+    var page: changes_page.ChangesPageState = .{
+        .load = test_support.loadState(test_support.loadedDiffBinaryOnly()),
+    };
+    defer page.deinit(std.testing.allocator);
+    const app = testContext(&page, .default(), 104, 12);
+    const loaded = page.load.state.loaded.loaded;
+    _ = page.status_load.prepare(false);
+    page.status_load.begin(null, .{});
+    try viewSidebar(app, &ts.surface, loaded);
+    try test_support.expectSnapshotContains(&ts, "? files / ? hunks");
+
+    page.status_load.pending = null;
+    page.status_load.markFailure(false);
+    ts.surface.clearAll();
+    try viewSidebar(app, &ts.surface, loaded);
+    try test_support.expectSnapshotContains(&ts, "? files / ? hunks");
+    var patch = app;
+    patch.source = .{ .patch_file = "test.patch" };
+    ts.surface.clearAll();
+    try viewSidebar(patch, &ts.surface, loaded);
+    try test_support.expectSnapshotContains(&ts, "1 files / 0 hunks");
+
+    page.load.replaceEmpty(std.testing.allocator, .no_changes);
+    ts.surface.clearAll();
+    try view(app, &ts.surface);
+    try test_support.expectSnapshotContains(&ts, "? files / ? hunks");
+    try test_support.expectSnapshotContains(&ts, "Status unavailable");
+    try test_support.expectSnapshotNotContains(&ts, "No changes");
+    try test_support.expectSnapshotContains(&ts, "Press r to reload");
+    page.status_load.begin(null, .{});
+    ts.surface.clearAll();
+    try view(app, &ts.surface);
+    try test_support.expectSnapshotContains(&ts, "Checking changes");
+    try test_support.expectSnapshotNotContains(&ts, "No changes");
+    page.status_load.pending = null;
+    page.status_load.markSuccess();
+    ts.surface.clearAll();
+    try view(app, &ts.surface);
+    try test_support.expectSnapshotContains(&ts, "0 files / 0 hunks");
+    try test_support.expectSnapshotContains(&ts, "No changes");
+    try test_support.expectSnapshotContains(&ts, "Press r to reload");
+
+    // Keep the last complete screen during a background status refresh.
+    var retained = app;
+    retained.repo_root = "/repo";
+    page.git_status.repo_root = "/repo";
+    _ = page.status_load.prepare(true);
+    page.status_load.begin(1, .{});
+    ts.surface.clearAll();
+    try view(retained, &ts.surface);
+    try test_support.expectSnapshotContains(&ts, "0 files / 0 hunks");
+    try test_support.expectSnapshotContains(&ts, "No changes");
+
+    retained.repo_root = "/other";
+    ts.surface.clearAll();
+    try view(retained, &ts.surface);
+    try test_support.expectSnapshotContains(&ts, "? files / ? hunks");
+    try test_support.expectSnapshotNotContains(&ts, "No changes");
+}
+
+test "changes sidebar counts parsed binary files and leaves hidden missing bodies unknown" {
+    const cases = [_]struct { status: []const u8, summary: []const u8 }{
+        .{ .status = " M bin\x00", .summary = "1 files / 0 hunks" },
+        .{ .status = "MM bin\x00", .summary = "1 files / ? hunks" },
+        .{ .status = "A  a\x00 M bin\x00", .summary = "2 files / ? hunks" },
+        .{ .status = "A  a\x00 M bin\x00?? c\x00", .summary = "3 files / ? hunks" },
+    };
+    var ts: chasen.testing.TestSurface = undefined;
+    try ts.init(34, 6);
+    defer ts.deinit();
+
+    for (cases) |case| {
+        var page: changes_page.ChangesPageState = .{
+            .load = test_support.loadState(test_support.loadedDiffBinaryOnly()),
+            .review_display = .{ .changed_file_filter = .binary },
+            .viewer = .{ .selected_target = .{ .diff_file = 0 } },
+        };
+        defer page.deinit(std.testing.allocator);
+        const session = &page.load.state.loaded;
+        const allocator = session.arena.allocator();
+        const loaded = &session.loaded;
+        const status = try git_status.parse(allocator, case.status);
+        loaded.tree = try file_tree.buildWithStatus(allocator, loaded.document, status);
+        try loaded.rebuildVisibleNodes(allocator, false, .binary);
+        try std.testing.expectEqual(1, loaded.visibleNodeCount());
+
+        ts.surface.clearAll();
+        try viewSidebar(testContext(&page, .default(), 80, 9), &ts.surface, loaded.*);
+        try test_support.expectSnapshotContains(&ts, case.summary);
+
+        var retained = testContext(&page, .default(), 80, 9);
+        retained.repo_root = "/repo";
+        page.git_status.repo_root = "/repo";
+        page.git_status.document = status;
+        _ = page.status_load.prepare(true);
+        page.status_load.begin(1, .{});
+        ts.surface.clearAll();
+        try viewSidebar(retained, &ts.surface, loaded.*);
+        try test_support.expectSnapshotContains(&ts, case.summary);
+
+        // A new binary diff can arrive before its matching status. The
+        // rebuilt tree still includes the previous status, even after failure.
+        page.source_session_revision += 1;
+        ts.surface.clearAll();
+        try viewSidebar(retained, &ts.surface, loaded.*);
+        try test_support.expectSnapshotContains(&ts, "? files / ? hunks");
+        page.status_load.pending = null;
+        page.status_load.markFailure(true);
+        ts.surface.clearAll();
+        try viewSidebar(retained, &ts.surface, loaded.*);
+        try test_support.expectSnapshotContains(&ts, "? files / ? hunks");
+        page.status_load.markSuccess();
+        ts.surface.clearAll();
+        try viewSidebar(retained, &ts.surface, loaded.*);
+        try test_support.expectSnapshotContains(&ts, case.summary);
+    }
 }
 
 test "empty status-filter projection keeps repository root as context" {

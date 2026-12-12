@@ -290,12 +290,24 @@ pub const DiffPaneRenderer = struct {
     }
 };
 
+/// Pages with sources beyond the current diff can supply their own total.
+/// A missing override uses the document. An unavailable total stays unknown.
+pub const SidebarSummary = union(enum) {
+    unavailable,
+    counts: struct { files: usize, hunks: ?usize },
+
+    pub fn init(files: usize, hunks: ?usize) SidebarSummary {
+        return .{ .counts = .{ .files = files, .hunks = hunks } };
+    }
+};
+
 pub const ViewArgs = struct {
     state: diff_surface.ReadSurface,
     palette: theme.Palette,
     source_label: []const u8,
     repo_root: ?[]const u8 = null,
     file_filter_binding: ?[]const u8 = null,
+    sidebar_summary: ?SidebarSummary = null,
     no_changes_actions: NoChangesActionPresentation,
     empty_message: ?StateMessage = null,
     diff_pane: DiffPaneRenderer,
@@ -374,7 +386,7 @@ fn viewEmptySidebarChrome(surface: *chasen.Surface, args: ViewArgs) !void {
     const size = surface.size();
     if (size.width == 0 or size.height == 0) return;
 
-    try drawSidebarSummary(surface, 0, 0, args.palette);
+    try drawSidebarSummary(surface, args.sidebar_summary orelse .init(0, 0), args.palette);
     try drawSidebarDetailRow(surface, 1, args.state, args.file_filter_binding, args.palette);
     try drawEmptySidebarRoot(surface, args.repo_root, args.palette);
 }
@@ -414,6 +426,7 @@ fn viewLoadedDiff(surface: *chasen.Surface, args: ViewArgs, loaded: loaded_diff.
         loaded,
         args.repo_root,
         args.file_filter_binding,
+        args.sidebar_summary,
         args.palette,
     );
     drawSidebarSeparator(surface, sidebar_width, args.palette);
@@ -1054,18 +1067,25 @@ fn drawFileSearchInput(surface: *chasen.Surface, col: u16, row: u16, text: []con
     try draw.copyClippedTextAt(surface, col, row, text[view_primitives.inputVisibleStart(text, cursor, width)..], style);
 }
 
-pub fn drawSidebarSummary(surface: *chasen.Surface, file_count: usize, hunk_count: usize, palette: theme.Palette) !void {
+pub fn drawSidebarSummary(
+    surface: *chasen.Surface,
+    summary: SidebarSummary,
+    palette: theme.Palette,
+) !void {
     const size = surface.size();
-    if (size.width == 0 or size.height == 0) return;
+    if (size.width <= 1 or size.height == 0) return;
 
-    const stats_col: u16 = 1;
-    if (stats_col < size.width) {
-        _ = try surface.printAt(
-            .{ .col = stats_col, .row = 0 },
-            palette.style(.muted),
-            "{d} files / {d} hunks",
-            .{ file_count, hunk_count },
-        );
+    const pos: chasen.Position = .{ .col = 1, .row = 0 };
+    const style = palette.style(.muted);
+    if (summary == .unavailable) {
+        _ = surface.borrowTextAt(pos, "? files / ? hunks", style);
+        return;
+    }
+    const totals = summary.counts;
+    if (totals.hunks) |hunks| {
+        _ = try surface.printAt(pos, style, "{d} files / {d} hunks", .{ totals.files, hunks });
+    } else {
+        _ = try surface.printAt(pos, style, "{d} files / ? hunks", .{totals.files});
     }
 }
 
@@ -1101,7 +1121,7 @@ test "sidebar summary omits Files label and empty state keeps repository root" {
     defer surface.deinit();
     const palette: theme.Palette = .default();
 
-    try drawSidebarSummary(&surface.surface, 0, 0, palette);
+    try drawSidebarSummary(&surface.surface, .init(0, 0), palette);
     try drawEmptySidebarRoot(&surface.surface, "/work/gitframe", palette);
     try surface.expectCellText(.{ .col = 1, .row = 0 }, "0");
 
@@ -1121,7 +1141,7 @@ test "sidebar summary omits Files label and empty state keeps repository root" {
     try std.testing.expect(root_cell.style.bold);
 
     surface.surface.clearAll();
-    try drawSidebarSummary(&surface.surface, 12, 5, palette);
+    try drawSidebarSummary(&surface.surface, .init(12, 5), palette);
     const loaded_snapshot = try surface.snapshot(std.testing.allocator);
     defer std.testing.allocator.free(loaded_snapshot);
     try std.testing.expect(std.mem.indexOf(u8, loaded_snapshot, "12 files / 5 hunks") != null);
@@ -1135,12 +1155,18 @@ pub fn viewSidebar(
     loaded: loaded_diff.LoadedDiff,
     repo_root: ?[]const u8,
     filter_binding: ?[]const u8,
+    sidebar_summary: ?SidebarSummary,
     palette: theme.Palette,
 ) !void {
     const size = surface.size();
     if (size.width == 0 or size.height == 0) return;
 
-    try drawSidebarSummary(surface, loaded.document.files.len, loaded.document.totalHunks(), palette);
+    const document = loaded.document;
+    const summary = sidebar_summary orelse SidebarSummary.init(
+        document.files.len,
+        document.totalHunks(),
+    );
+    try drawSidebarSummary(surface, summary, palette);
     try drawSidebarDetailRow(surface, 1, state, filter_binding, palette);
 
     if (size.height <= layout.sidebar_header_rows) return;
