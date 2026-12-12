@@ -5,6 +5,7 @@
 //! `git/commit_diff.zig` and receive explicit inputs.
 
 const std = @import("std");
+const commit_diff = @import("commit_diff.zig");
 const git_command = @import("command.zig");
 const git_ref = @import("ref.zig");
 
@@ -42,13 +43,18 @@ pub const DefaultTargetResult = union(enum) {
     }
 };
 
-pub const HeadNameResult = union(enum) {
-    name: ?[]u8,
+pub const HeadRefResult = union(enum) {
+    full_ref: ?[]u8,
     failed,
 
-    pub fn deinit(self: *HeadNameResult, allocator: std.mem.Allocator) void {
+    pub fn displayName(self: HeadRefResult) ?[]const u8 {
+        const ref = self.full_ref orelse return null;
+        return git_ref.localBranchName(ref) orelse ref;
+    }
+
+    pub fn deinit(self: *HeadRefResult, allocator: std.mem.Allocator) void {
         switch (self.*) {
-            .name => |name| if (name) |bytes| allocator.free(bytes),
+            .full_ref => |name| if (name) |bytes| allocator.free(bytes),
             .failed => {},
         }
         self.* = .failed;
@@ -139,17 +145,54 @@ pub fn selectDefaultTarget(
     };
 }
 
-/// Read the optional symbolic HEAD label for display only. A detached HEAD is
-/// a successful null label and never changes target equality.
-pub fn readHeadName(
+/// Keep the full symbolic name for identity. A detached HEAD has no ref.
+pub fn readHeadRef(
     allocator: std.mem.Allocator,
     io: std.Io,
     context: git_command.DirectoryContext,
-) git_command.Error!HeadNameResult {
-    const argv = [_][]const u8{ "git", "symbolic-ref", "--quiet", "--short", "HEAD" };
+) git_command.Error!HeadRefResult {
+    const argv = commit_diff.strict_command_prefix ++ [_][]const u8{
+        "symbolic-ref", "--quiet", "HEAD",
+    };
     return switch (try runOptionalLine(allocator, io, context, &argv, 4096)) {
-        .line => |line| .{ .name = line },
-        .absent => .{ .name = null },
+        .line => |line| .{ .full_ref = line },
+        .absent => .{ .full_ref = null },
+        .failed => .failed,
+    };
+}
+
+/// Check both identity and content. A checkout away and back can leave the
+/// same name on either side of a HEAD resolution that saw a different tip.
+pub fn checkHead(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    context: git_command.DirectoryContext,
+    first_ref: ?[]const u8,
+    base_ref: []const u8,
+    target: commit_diff.Target,
+) git_command.Error!enum { matches, changed, failed } {
+    var last = try readHeadRef(allocator, io, context);
+    defer last.deinit(allocator);
+    if (last == .failed) return .failed;
+    if (!std.mem.eql(u8, first_ref orelse "", last.full_ref orelse "")) return .changed;
+    if (first_ref) |ref| {
+        if (std.mem.eql(u8, ref, base_ref) and !target.base_oid.eql(&target.head_oid)) {
+            return .changed;
+        }
+    }
+
+    // Read the exact branch. Git 2.45 can resolve HEAD twice when asked for
+    // both %(objectname) and %(symref) in one for-each-ref record.
+    const tip = try commit_diff.probeFullRef(
+        allocator,
+        io,
+        context,
+        target.object_format,
+        first_ref orelse "HEAD",
+    );
+    return switch (tip) {
+        .oid => |oid| if (oid.eql(&target.head_oid)) .matches else .changed,
+        .absent, .race_unresolved => .changed,
         .failed => .failed,
     };
 }
@@ -324,7 +367,8 @@ test "Compare HEAD display policy accepts detached HEAD" {
     try runTestGit(io, tmp.dir, &.{ "git", "switch", "--detach", "HEAD" });
     var environment = try git_command.LocalGitEnvironment.initFromParent(std.testing.allocator, null);
     defer environment.deinit();
-    var name = try readHeadName(std.testing.allocator, io, .{ .cwd = tmp.dir, .environment = &environment });
-    defer name.deinit(std.testing.allocator);
-    try std.testing.expect(name.name == null);
+    const context: git_command.DirectoryContext = .{ .cwd = tmp.dir, .environment = &environment };
+    var head = try readHeadRef(std.testing.allocator, io, context);
+    defer head.deinit(std.testing.allocator);
+    try std.testing.expect(head.full_ref == null);
 }

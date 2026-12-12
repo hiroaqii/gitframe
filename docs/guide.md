@@ -292,6 +292,9 @@ Compare shows the difference from the merge base of the selected Base branch
 and the current `HEAD` to `HEAD`, using the same comparison basis as
 `git diff BASE...HEAD`.
 
+If GitFrame detects a change to `HEAD` during loading, it retries once. If it
+asks you to refresh, press `r` after the checkout or commit finishes.
+
 Press `m` to choose the Base branch. This changes the comparison without
 checking out that branch. Working-tree and index changes belong in Changes
 and are not included here.
