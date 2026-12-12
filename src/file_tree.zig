@@ -343,6 +343,7 @@ pub fn buildWithOptions(
     }
 
     if (status_document) |doc| {
+        const first_status_row = rows.items.len;
         for (doc.entries, 0..) |entry, status_entry_index| {
             if (entry.isIgnored()) continue;
             const key = entry.canonicalPathKey() orelse continue;
@@ -355,12 +356,13 @@ pub fn buildWithOptions(
                 .name = baseName(path),
                 .path = path,
                 .path_key = path,
-                .stats = statusLineStats(doc, key),
+                .stats = .{ .complete = false },
                 .status = statusFromEntry(entry),
                 .stage_presence = stagePresenceFromEntry(entry),
                 .target = .{ .status_entry = status_entry_index },
             });
         }
+        try applyStatusLineStats(allocator, &status_index, doc.line_stats, rows.items[first_status_row..]);
     }
 
     std.mem.sort(RowSource, rows.items, {}, rowPathLessThan);
@@ -598,11 +600,25 @@ fn statusFromEntry(entry: git_status.StatusEntry) ?Status {
     return null;
 }
 
-fn statusLineStats(document: git_status.StatusDocument, key: []const u8) Stats {
-    for (document.line_stats) |entry| {
-        if (std.mem.eql(u8, entry.path_key, key)) return entry.stats;
+fn applyStatusLineStats(
+    allocator: std.mem.Allocator,
+    index: *StatusIndex,
+    line_stats: []const git_status.StatusLineStats,
+    rows: []RowSource,
+) !void {
+    if (rows.len == 0 or line_stats.len == 0) return;
+
+    // Diff rows have consumed the status entry indexes. Reuse their storage
+    // for line stats, preserving the first match even for unsorted input.
+    index.clearRetainingCapacity();
+    for (line_stats, 0..) |entry, i| {
+        const slot = try index.getOrPut(allocator, entry.path_key);
+        if (!slot.found_existing) slot.value_ptr.* = i;
     }
-    return .{ .complete = false };
+    for (rows) |*row| {
+        const i = index.get(row.path_key) orelse continue;
+        row.stats = line_stats[i].stats;
+    }
 }
 
 pub fn stagePresenceFromEntry(entry: git_status.StatusEntry) StagePresence {
@@ -949,21 +965,33 @@ test "buildWithStatus applies status-only line stats to files and directories" {
     const document = try diff_parser.parse(allocator, diff_text);
     const status_entries = [_]git_status.StatusEntry{
         .{ .path = "src/added.zig", .raw = .{ '?', '?' }, .index = .unmodified, .worktree = .untracked },
+        .{ .path = "src/binary", .raw = .{ 'A', ' ' }, .index = .added, .worktree = .unmodified },
+        .{ .path = "src/unknown", .raw = .{ '?', '?' }, .index = .unmodified, .worktree = .untracked },
     };
     const line_stats = [_]git_status.StatusLineStats{
-        .{ .path_key = "src/added.zig", .stats = .{ .added = 3, .removed = 0 } },
+        .{ .path_key = "src/main.zig", .stats = .{ .added = 99 } },
+        .{ .path_key = "src/binary", .stats = .{ .complete = false } },
+        .{ .path_key = "src/added.zig", .stats = .{ .added = 3, .removed = 2 } },
+        .{ .path_key = "src/added.zig", .stats = .{ .removed = 99 } },
     };
     const status_document: git_status.StatusDocument = .{ .entries = &status_entries, .line_stats = &line_stats };
 
     const tree = try buildWithStatus(allocator, document, status_document);
 
-    try std.testing.expectEqual(@as(usize, 3), tree.nodes.len);
+    try std.testing.expectEqual(@as(usize, 5), tree.nodes.len);
     try std.testing.expectEqualStrings("src", tree.nodes[0].path);
     try std.testing.expectEqual(@as(usize, 4), tree.nodes[0].stats.added);
     try std.testing.expectEqualStrings("src/added.zig", tree.nodes[1].path);
     try std.testing.expectEqual(@as(usize, 3), tree.nodes[1].stats.added);
-    try std.testing.expectEqualStrings("src/main.zig", tree.nodes[2].path);
-    try std.testing.expectEqual(@as(usize, 1), tree.nodes[2].stats.added);
+    try std.testing.expectEqual(@as(usize, 2), tree.nodes[1].stats.removed);
+    try std.testing.expect(tree.nodes[1].stats.complete);
+    try std.testing.expect(!tree.nodes[0].stats.complete);
+    try std.testing.expectEqualStrings("src/binary", tree.nodes[2].path);
+    try std.testing.expect(!tree.nodes[2].stats.complete);
+    try std.testing.expectEqualStrings("src/main.zig", tree.nodes[3].path);
+    try std.testing.expectEqual(@as(usize, 1), tree.nodes[3].stats.added);
+    try std.testing.expectEqualStrings("src/unknown", tree.nodes[4].path);
+    try std.testing.expect(!tree.nodes[4].stats.complete);
 }
 
 test "buildWithStatus skips rows already present in diff" {
