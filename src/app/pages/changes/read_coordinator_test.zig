@@ -7344,7 +7344,7 @@ test "final hunk stage retains exact path through cached projection acceptance" 
     const current_loaded = app.changesNavigation().activeLoadedDiff() orelse return error.ExpectedLoadedDiff;
     const original_a_node = changes_navigation.findFileNodeByPathKey(current_loaded, "a") orelse return error.ExpectedActionFileNode;
     const original_b_node = changes_navigation.findFileNodeByPathKey(current_loaded, "b") orelse return error.ExpectedNeighborFileNode;
-    const tree_allocator = app.changesNavigation().loadArenaAllocator() orelse return error.ExpectedLoadArena;
+    const tree_allocator = app.changesNavigation().treeArenaAllocator() orelse return error.ExpectedTreeArena;
     const reordered_nodes = try tree_allocator.alloc(file_tree.Node, 2);
     reordered_nodes[0] = current_loaded.tree.nodes[original_b_node];
     reordered_nodes[1] = current_loaded.tree.nodes[original_a_node];

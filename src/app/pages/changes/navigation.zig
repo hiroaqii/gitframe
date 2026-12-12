@@ -1724,7 +1724,7 @@ pub const Controller = struct {
     }
 
     fn revealActionNode(self: Controller, loaded: *LoadedDiff, node_index: usize) bool {
-        const allocator = self.loadArenaAllocator() orelse return false;
+        const allocator = self.treeArenaAllocator() orelse return false;
         var prepared = loaded.prepareVisibleNodeRebuild(allocator) catch return false;
         file_tree.expandAncestors(&loaded.collapsed_dirs, loaded.tree.nodes[node_index].path);
         prepared.commit(
@@ -1905,7 +1905,7 @@ pub const Controller = struct {
             allocator,
             loaded,
             node_index,
-            allocator_override orelse self.loadArenaAllocator(),
+            allocator_override orelse self.treeArenaAllocator(),
         );
         return .{ .selected = node_index };
     }
@@ -1929,8 +1929,8 @@ pub const Controller = struct {
         );
     }
 
-    pub fn loadArenaAllocator(self: Controller) ?std.mem.Allocator {
-        return self.sharedController().loadArenaAllocator();
+    pub fn treeArenaAllocator(self: Controller) ?std.mem.Allocator {
+        return self.sharedController().treeArenaAllocator();
     }
 };
 
@@ -4563,7 +4563,7 @@ test "body file navigation follows filtered tree order through folds binary and 
     }, .{ .width = 120, .height = 32 });
     defer app.pages.changes.deinit(allocator);
     const active = app.changesNavigation().activeLoadedDiff().?;
-    const arena = app.changesNavigation().loadArenaAllocator().?;
+    const arena = app.changesNavigation().treeArenaAllocator().?;
     try file_tree.collapse(arena, &active.collapsed_dirs, "nested");
     try file_tree.collapse(arena, &active.collapsed_dirs, "other");
     try active.rebuildVisibleNodes(arena, true, .modified);
@@ -4780,7 +4780,7 @@ test "file search selects matching file and expands ancestors" {
     defer app.clearLoadedDiff();
 
     var loaded = app.changesNavigation().activeLoadedDiff().?;
-    try file_tree.collapse(app.changesNavigation().loadArenaAllocator().?, &loaded.collapsed_dirs, "src");
+    try file_tree.collapse(app.changesNavigation().treeArenaAllocator().?, &loaded.collapsed_dirs, "src");
     setAndRebuildFileSearch(&app, "src/b");
 
     app.changesNavigation().submitFileSearch(std.testing.allocator);
@@ -4809,13 +4809,13 @@ test "changes root expansion file search reveals only collapsed ancestors" {
 
     const loaded = app.changesNavigation().activeLoadedDiff().?;
     try loaded.rebuildVisibleNodes(
-        app.changesNavigation().loadArenaAllocator().?,
+        app.changesNavigation().treeArenaAllocator().?,
         false,
         .all,
     );
-    try file_tree.collapse(app.changesNavigation().loadArenaAllocator().?, &loaded.collapsed_dirs, "src");
+    try file_tree.collapse(app.changesNavigation().treeArenaAllocator().?, &loaded.collapsed_dirs, "src");
     try loaded.rebuildVisibleNodes(
-        app.changesNavigation().loadArenaAllocator().?,
+        app.changesNavigation().treeArenaAllocator().?,
         false,
         .all,
     );
@@ -4845,7 +4845,7 @@ test "changes transition exact lookup accepts diff status and collapsed raw path
         defer app.clearLoadedDiff();
 
         const loaded = app.changesNavigation().activeLoadedDiff().?;
-        try file_tree.collapse(app.changesNavigation().loadArenaAllocator().?, &loaded.collapsed_dirs, "src");
+        try file_tree.collapse(app.changesNavigation().treeArenaAllocator().?, &loaded.collapsed_dirs, "src");
 
         try expectExactPathReady(
             app.changesNavigation().exactPathTarget(exactChangesIntent(&app, "src/b")),
@@ -5159,7 +5159,7 @@ test "changes transition exact reveal expands only target ancestors and selects 
         .root_identity = identity,
     };
     defer app.clearLoadedDiff();
-    const allocator = app.changesNavigation().loadArenaAllocator().?;
+    const allocator = app.changesNavigation().treeArenaAllocator().?;
     const loaded = app.changesNavigation().activeLoadedDiff().?;
     try file_tree.collapse(allocator, &loaded.collapsed_dirs, "src");
     try file_tree.collapse(allocator, &loaded.collapsed_dirs, "lib");
@@ -5247,7 +5247,7 @@ test "changes transition selected exact node still reveals collapsed ancestor" {
     };
     defer app.clearLoadedDiff();
     const loaded = app.changesNavigation().activeLoadedDiff().?;
-    try file_tree.collapse(app.changesNavigation().loadArenaAllocator().?, &loaded.collapsed_dirs, "src");
+    try file_tree.collapse(app.changesNavigation().treeArenaAllocator().?, &loaded.collapsed_dirs, "src");
     try std.testing.expectEqual(@as(?usize, null), loaded.visibleRowOfNode(2));
 
     try expectExactPathRevealSelected(
@@ -5276,7 +5276,7 @@ test "changes root expansion exact reveal expands only ordinary ancestors" {
     };
     defer app.clearLoadedDiff();
     const loaded = app.changesNavigation().activeLoadedDiff().?;
-    const allocator = app.changesNavigation().loadArenaAllocator().?;
+    const allocator = app.changesNavigation().treeArenaAllocator().?;
     try file_tree.collapse(allocator, &loaded.collapsed_dirs, "src");
     try loaded.rebuildVisibleNodes(allocator, false, .all);
     try std.testing.expectEqual(@as(?usize, null), loaded.visibleRowOfNode(3));
@@ -5321,7 +5321,7 @@ test "changes transition unavailable exact reveal preserves navigation folds and
     };
     defer app.clearLoadedDiff();
     const loaded = app.changesNavigation().activeLoadedDiff().?;
-    try file_tree.collapse(app.changesNavigation().loadArenaAllocator().?, &loaded.collapsed_dirs, "src");
+    try file_tree.collapse(app.changesNavigation().treeArenaAllocator().?, &loaded.collapsed_dirs, "src");
 
     try expectExactPathRevealUnavailable(
         try app.changesNavigation().revealExactPath(std.testing.allocator, exactChangesIntent(&app, "src/a")),
@@ -5365,7 +5365,7 @@ test "changes transition exact reveal allocation failure rolls back before ances
     };
     defer app.clearLoadedDiff();
     const loaded = app.changesNavigation().activeLoadedDiff().?;
-    try file_tree.collapse(app.changesNavigation().loadArenaAllocator().?, &loaded.collapsed_dirs, "src");
+    try file_tree.collapse(app.changesNavigation().treeArenaAllocator().?, &loaded.collapsed_dirs, "src");
     const visible_before = loaded.visibleNodeCount();
     var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
 
@@ -5429,7 +5429,7 @@ test "file search skips hidden reviewed matches" {
     };
     defer app.clearLoadedDiff();
     try app.changesNavigation().activeLoadedDiff().?.rebuildVisibleNodes(
-        app.changesNavigation().loadArenaAllocator().?,
+        app.changesNavigation().treeArenaAllocator().?,
         true,
         .all,
     );
@@ -5528,7 +5528,7 @@ test "file search disclosure allocation failure preserves prompt folds and selec
     defer app.pages.changes.file_search.deinit(std.testing.allocator);
 
     const loaded = app.changesNavigation().activeLoadedDiff().?;
-    try file_tree.collapse(app.changesNavigation().loadArenaAllocator().?, &loaded.collapsed_dirs, "src");
+    try file_tree.collapse(app.changesNavigation().treeArenaAllocator().?, &loaded.collapsed_dirs, "src");
     setAndRebuildFileSearch(&app, "src/b");
     var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
 
@@ -6323,7 +6323,7 @@ test "changed file filter keeps only matching status rows" {
     defer app.clearLoadedDiff();
 
     try app.changesNavigation().activeLoadedDiff().?.rebuildVisibleNodes(
-        app.changesNavigation().loadArenaAllocator().?,
+        app.changesNavigation().treeArenaAllocator().?,
         false,
         app.pages.changes.review_display.changed_file_filter,
     );
@@ -6466,7 +6466,7 @@ test "candidate rebuild failure cannot reject committed file visibility lens" {
 
     try app.changesNavigation().replaceFileVisibilityLens(
         failing.allocator(),
-        app.changesNavigation().loadArenaAllocator().?,
+        app.changesNavigation().treeArenaAllocator().?,
         true,
         .all,
     );
@@ -6734,7 +6734,7 @@ test "marking a visible file as reviewed while hidden moves selection" {
     defer app.clearLoadedDiff();
     defer app.pages.changes.reviewed_store.deinit(std.testing.allocator);
     try app.changesNavigation().activeLoadedDiff().?.rebuildVisibleNodes(
-        app.changesNavigation().loadArenaAllocator().?,
+        app.changesNavigation().treeArenaAllocator().?,
         true,
         .all,
     );
@@ -6776,7 +6776,7 @@ test "marking reviewed under hidden lens rebuilds file search eligibility" {
     defer app.pages.changes.reviewed_store.deinit(std.testing.allocator);
     defer app.pages.changes.file_search.deinit(std.testing.allocator);
     try app.changesNavigation().activeLoadedDiff().?.rebuildVisibleNodes(
-        app.changesNavigation().loadArenaAllocator().?,
+        app.changesNavigation().treeArenaAllocator().?,
         true,
         .all,
     );

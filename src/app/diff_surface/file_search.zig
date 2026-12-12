@@ -52,7 +52,7 @@ pub const TargetKind = enum {
     }
 };
 
-/// One displayed result. `path_key` borrows the accepted load arena named by
+/// One displayed result. `path_key` borrows the accepted tree generation named by
 /// `basis`; the candidate array owns only the slice descriptors.
 pub const Candidate = struct {
     basis: Basis,

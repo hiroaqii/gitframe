@@ -212,14 +212,24 @@ pub const LoadRuntimeState = struct {
 
 pub const LoadedSession = struct {
     arena: std.heap.ArenaAllocator,
+    /// The initial tree shares the document arena. Each subsequent tree
+    /// owns a separate generation, retired after restoring navigation.
+    tree_arena: ?std.heap.ArenaAllocator = null,
     loaded: LoadedDiff,
     reviewed_files_owned: bool = false,
+
+    /// Borrow only until the next tree replacement or session move.
+    pub fn treeArenaAllocator(self: *LoadedSession) std.mem.Allocator {
+        if (self.tree_arena) |*arena| return arena.allocator();
+        return self.arena.allocator();
+    }
 
     pub fn deinit(self: *LoadedSession, allocator: ?std.mem.Allocator) void {
         if (self.reviewed_files_owned) {
             const owner = allocator orelse @panic("LoadedSession reviewed file slice requires an allocator");
             owner.free(self.loaded.reviewed_files);
         }
+        if (self.tree_arena) |arena| arena.deinit();
         self.arena.deinit();
         self.* = undefined;
     }

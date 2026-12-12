@@ -1809,10 +1809,9 @@ pub const Controller = struct {
         };
     }
 
-    pub fn loadArenaAllocator(self: Controller) ?std.mem.Allocator {
+    pub fn treeArenaAllocator(self: Controller) ?std.mem.Allocator {
         return switch (self.surface.load.state) {
-            .loaded => |*session| session.arena.allocator(),
-            .failed => |*failed| failed.arena.allocator(),
+            .loaded => |*session| session.treeArenaAllocator(),
             else => null,
         };
     }
@@ -1881,7 +1880,7 @@ pub const BodyController = struct {
             // Prepare the primary visible-tree replacement before changing
             // reviewed authority. Once that primary operation can commit, the
             // old search projection must be revoked before eligibility changes.
-            var prepared = try loaded.prepareVisibleNodeRebuild(self.controller.loadArenaAllocator() orelse unreachable);
+            var prepared = try loaded.prepareVisibleNodeRebuild(self.controller.treeArenaAllocator() orelse unreachable);
             try self.controller.surface.reviewed_store.set(allocator, self.controller.repo_root, file, reviewed);
             self.controller.advanceAcceptedSidebarRevision(allocator);
             loaded.reviewed_files[file_index] = reviewed;
@@ -1908,7 +1907,7 @@ pub const BodyController = struct {
         try self.replaceFileVisibilityLens(
             cleanup,
             allocator,
-            self.controller.loadArenaAllocator() orelse allocator,
+            self.controller.treeArenaAllocator() orelse allocator,
             !self.controller.surface.review_display.hide_reviewed_files,
             self.controller.surface.review_display.changed_file_filter,
         );
@@ -1922,7 +1921,7 @@ pub const BodyController = struct {
         try self.replaceFileVisibilityLens(
             cleanup,
             allocator,
-            self.controller.loadArenaAllocator() orelse allocator,
+            self.controller.treeArenaAllocator() orelse allocator,
             self.controller.surface.review_display.hide_reviewed_files,
             self.controller.surface.review_display.changed_file_filter.next(),
         );
@@ -2007,7 +2006,7 @@ pub const BodyController = struct {
             cleanup,
             loaded,
             node_index,
-            visible_allocator_override orelse self.controller.loadArenaAllocator(),
+            visible_allocator_override orelse self.controller.treeArenaAllocator(),
         ) catch {
             self.controller.setStatus("Could not reveal file search result", .{});
             return;
@@ -2425,7 +2424,7 @@ pub const BodyController = struct {
         // Finish the only fallible preparation before clearing any retained
         // selection or search. The ordinary reveal then needs no allocation.
         if (loaded.visibleRowOfNode(destination) == null) {
-            const allocator = self.controller.loadArenaAllocator() orelse return error.MissingVisibleNodeAllocator;
+            const allocator = self.controller.treeArenaAllocator() orelse return error.MissingVisibleNodeAllocator;
             var prepared = try loaded.prepareVisibleNodeRebuild(allocator);
             file_tree.expandAncestors(&loaded.collapsed_dirs, loaded.tree.nodes[destination].path);
             prepared.commit(display.hide_reviewed_files, display.changed_file_filter);
@@ -2433,7 +2432,7 @@ pub const BodyController = struct {
         self.controller.clearCompletedSelectionWithViewport(self.resolver, cleanup.allocator);
         if (cleanup.residual_owner) |owner| owner.clear();
         self.controller.clearSearch();
-        try self.revealAndSelectExactNode(cleanup, loaded, destination, self.controller.loadArenaAllocator());
+        try self.revealAndSelectExactNode(cleanup, loaded, destination, self.controller.treeArenaAllocator());
         self.resetDiffPosition();
         self.controller.resetDiffHorizontalScroll();
     }
@@ -2514,7 +2513,7 @@ pub const BodyController = struct {
         if (self.controller.surface.viewer.selected_node >= loaded.tree.nodes.len) return;
         const node = loaded.tree.nodes[self.controller.surface.viewer.selected_node];
         if (node.kind != .directory) return;
-        const allocator = self.controller.loadArenaAllocator() orelse return;
+        const allocator = self.controller.treeArenaAllocator() orelse return;
         var prepared = try loaded.prepareVisibleNodeRebuild(allocator);
         try file_tree.toggle(allocator, &loaded.collapsed_dirs, node.path);
         prepared.commit(
@@ -2548,7 +2547,7 @@ pub const BodyController = struct {
             .directory => if (!file_tree.isCollapsed(&loaded.collapsed_dirs, node.path)) return,
             .repo_root, .file => return,
         }
-        const allocator = self.controller.loadArenaAllocator() orelse return;
+        const allocator = self.controller.treeArenaAllocator() orelse return;
         var prepared = try loaded.prepareVisibleNodeRebuild(allocator);
         file_tree.expand(&loaded.collapsed_dirs, node.path);
         prepared.commit(
@@ -2564,7 +2563,7 @@ pub const BodyController = struct {
         if (self.controller.surface.viewer.selected_node >= loaded.tree.nodes.len) return;
         const node = loaded.tree.nodes[self.controller.surface.viewer.selected_node];
         if (node.kind == .directory and !file_tree.isCollapsed(&loaded.collapsed_dirs, node.path)) {
-            const allocator = self.controller.loadArenaAllocator() orelse return;
+            const allocator = self.controller.treeArenaAllocator() orelse return;
             var prepared = try loaded.prepareVisibleNodeRebuild(allocator);
             try file_tree.collapse(allocator, &loaded.collapsed_dirs, node.path);
             prepared.commit(

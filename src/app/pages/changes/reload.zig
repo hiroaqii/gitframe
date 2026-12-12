@@ -154,6 +154,8 @@ const PreparedCanonicalSource = union(enum) {
 };
 
 const PreparedCurrentTree = struct {
+    arena: std.heap.ArenaAllocator,
+    collapsed_dirs: file_tree.CollapsedSet,
     tree: file_tree.FileTree,
     visible_nodes: []usize,
     visible_node_count: usize,
@@ -3225,7 +3227,9 @@ pub const Controller = struct {
         status_document: git_status.StatusDocument,
     ) !?PreparedCurrentTree {
         const loaded = self.navigation.activeLoadedDiff() orelse return null;
-        const allocator = self.navigation.loadArenaAllocator() orelse return null;
+        var arena: std.heap.ArenaAllocator = .init(app_allocator);
+        errdefer arena.deinit();
+        const allocator = arena.allocator();
         const previous_path_key = self.navigation.view().selectedStagePathKey();
         const previous_sidebar_identity = self.navigation.view().selectedSidebarIdentity();
         try self.navigation.ensureTreeOrderScope(app_allocator);
@@ -3240,6 +3244,13 @@ pub const Controller = struct {
         );
         var shadow = loaded.*;
         shadow.tree = tree;
+        // A folded directory can borrow a status-only path from the old
+        // tree. Preserve even folds whose paths are temporarily absent.
+        shadow.collapsed_dirs = .empty;
+        var paths = loaded.collapsed_dirs.keyIterator();
+        while (paths.next()) |path| {
+            try file_tree.collapse(allocator, &shadow.collapsed_dirs, try allocator.dupe(u8, path.*));
+        }
         shadow.visible_nodes = &.{};
         shadow.visible_node_count = 0;
         try shadow.rebuildVisibleNodes(
@@ -3248,6 +3259,8 @@ pub const Controller = struct {
             self.page.review_display.changed_file_filter,
         );
         return .{
+            .arena = arena,
+            .collapsed_dirs = shadow.collapsed_dirs,
             .tree = tree,
             .visible_nodes = shadow.visible_nodes,
             .visible_node_count = shadow.visible_node_count,
@@ -3262,7 +3275,16 @@ pub const Controller = struct {
         prepared: *PreparedCurrentTree,
         policy: CurrentTreeNavigation,
     ) void {
-        const loaded = self.navigation.activeLoadedDiff() orelse unreachable;
+        const session = &self.page.load.state.loaded;
+        const loaded = &session.loaded;
+        // Search labels and the previous selection can borrow old tree paths.
+        // Retire those paths only after every navigation policy has finished.
+        self.page.file_search.markProjectionUnavailable(allocator);
+        const retiring = session.tree_arena;
+        defer if (retiring) |arena| arena.deinit();
+
+        session.tree_arena = prepared.arena;
+        loaded.collapsed_dirs = prepared.collapsed_dirs;
         loaded.tree = prepared.tree;
         loaded.visible_nodes = prepared.visible_nodes;
         loaded.visible_node_count = prepared.visible_node_count;
@@ -10777,4 +10799,69 @@ test "superseded deferred source retires exact ownership without publication" {
     try std.testing.expect(page.pending_reload == null);
     try std.testing.expect(page.auto_reload.background_cycle == null);
     try std.testing.expectEqual(retained_text, controller.navigation.view().activeLoadedDiffConst().?.text.ptr);
+}
+
+test "current tree replacement retires old generations and keeps the last valid view on failure" {
+    var meter = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const allocator = meter.allocator();
+    var page = try testPageWithOwnedFileSearchCandidate(allocator);
+    defer page.deinit(allocator);
+    var status_message = @import("../../state.zig").StatusMessage{};
+    const controller = testController(&page, &status_message, .unstaged);
+    var status = try git_status.StatusBundle.parseOwned(allocator, "?? src/owned.zig\x00 M other\x00");
+    try page.git_status.replace("/repo", &status);
+    page.review_display.changed_file_filter = .added;
+    const session = &page.load.state.loaded;
+    const loaded = &session.loaded;
+    const initial_capacity = session.arena.queryCapacity();
+
+    try controller.applyStatusProjection(allocator, true, .accepted_status);
+    const owned = navigation.findFileNodeByPathKey(loaded, "src/owned.zig").?;
+    controller.navigation.selectSidebarNode(allocator, loaded, owned);
+    for (0..32) |_| {
+        // Arena chunk sizes can vary. The outgoing allocation must be
+        // released by this replacement, before the session is destroyed.
+        const retiring_capacity = session.tree_arena.?.queryCapacity();
+        const freed_before = meter.freed_bytes;
+        try controller.applyStatusProjection(allocator, false, .accepted_status);
+        try std.testing.expectEqual(initial_capacity, session.arena.queryCapacity());
+        try std.testing.expect(meter.freed_bytes - freed_before >= retiring_capacity);
+        try std.testing.expectEqualStrings("src/owned.zig", page.file_search.focusedCandidate().?.path_key);
+        try std.testing.expectEqualStrings("src/owned.zig", loaded.tree.nodes[page.viewer.selected_node].path);
+        const other = navigation.findFileNodeByPathKey(loaded, "other").?;
+        try std.testing.expect(loaded.visibleRowOfNode(other) == null);
+    }
+
+    const nodes = loaded.tree.nodes;
+    const visible = loaded.visible_nodes;
+    const selected = page.viewer.selected_node;
+    meter.fail_index = meter.alloc_index + 2;
+    try std.testing.expectError(error.OutOfMemory, controller.applyStatusProjection(allocator, false, .accepted_status));
+    try std.testing.expectEqual(nodes.ptr, loaded.tree.nodes.ptr);
+    try std.testing.expectEqual(visible.ptr, loaded.visible_nodes.ptr);
+    try std.testing.expectEqualStrings("src/owned.zig", loaded.tree.nodes[selected].path);
+    try std.testing.expectEqual(selected, page.viewer.selected_node);
+    try std.testing.expect(!page.file_search.projection_available);
+}
+
+test "current tree folds survive a temporarily absent status-only directory" {
+    const allocator = std.testing.allocator;
+    var page = try testPageWithOwnedFileSearchCandidate(allocator);
+    defer page.deinit(allocator);
+    var status_message = @import("../../state.zig").StatusMessage{};
+    const controller = testController(&page, &status_message, .unstaged);
+    const loaded = controller.navigation.activeLoadedDiff().?;
+    var status = try git_status.StatusBundle.parseOwned(allocator, "?? src/owned.zig\x00");
+    defer status.deinit();
+
+    try controller.rebuildLoadedTreeWithStatusDocument(allocator, loaded, status.document, false);
+    const directory = navigation.findNodeBySidebarIdentity(loaded, .{ .directory = "src" }).?;
+    controller.navigation.selectSidebarNode(allocator, loaded, directory);
+    try controller.navigation.toggleSelectedDirectory();
+    try controller.rebuildLoadedTreeWithStatusDocument(allocator, loaded, .{ .entries = &.{} }, false);
+    try std.testing.expectEqual(0, loaded.tree.nodes.len);
+    try controller.rebuildLoadedTreeWithStatusDocument(allocator, loaded, status.document, false);
+    const file = navigation.findFileNodeByPathKey(loaded, "src/owned.zig").?;
+    try std.testing.expect(loaded.visibleRowOfNode(file) == null);
+    try std.testing.expect(loaded.visibleRowOfNode(directory) != null);
 }
