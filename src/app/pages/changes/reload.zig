@@ -9695,6 +9695,14 @@ test "session-staged hunk projected unstage removes exact mark before next toggl
     try page.git_status.replace("/repo", &mixed_status);
     var update = try controller.prepareProjection(allocator);
     defer update.deinit(allocator);
+    // The primary still describes the index from before the first stage.
+    try std.testing.expect(page.changes_projection.hasPending());
+    try std.testing.expect(operation_view.selectedHunkToggleOperation() == .stale_status);
+    try std.testing.expect(operation_view.selectedHunkUnstageTarget(allocator) == .stale_status);
+    page.viewer.diff_cursor = .{ .hunk_header = 1 };
+    try std.testing.expect(operation_view.selectedHunkToggleOperation() == .stale_status);
+    try std.testing.expect(operation_view.selectedHunkStageTarget(allocator) == .stale_status);
+    page.viewer.diff_cursor = .{ .hunk_header = 0 };
     var command = update.takeCommand() orelse return error.ExpectedProjectionCommand;
     const request = switch (command) {
         .changes_projection => |request| request,

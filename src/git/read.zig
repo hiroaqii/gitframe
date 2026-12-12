@@ -490,15 +490,18 @@ fn exactLine(bytes: []const u8) ?[]const u8 {
     return line;
 }
 
-fn validObjectId(oid: []const u8) bool {
+pub fn validObjectId(oid: []const u8) bool {
     if (oid.len != 40 and oid.len != 64) return false;
     for (oid) |byte| if (!std.ascii.isHex(byte)) return false;
     return true;
 }
 
-// Changes displays the same byte-preserving diff used by hunk operations.
 const git_diff_args = [_][]const u8{ "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/" };
-const git_diff_unstaged = [_][]const u8{"git"} ++ git_diff_args;
+// Read the same raw blobs that apply checks. Replace refs change the bytes
+// Git diffs without changing the object IDs printed in its index line.
+const changes_diff_args = [_][]const u8{"--no-replace-objects"} ++
+    git_diff_args ++ [_][]const u8{"--full-index"};
+const git_diff_unstaged = [_][]const u8{"git"} ++ changes_diff_args;
 const foreground_status_argv = [_][]const u8{ "git", "status", "--porcelain=v1", "-z", "-uall" };
 const background_status_argv = [_][]const u8{ "git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "-uall" };
 const repository_manifest_argv = [_][]const u8{
@@ -559,7 +562,15 @@ pub fn loadTrackedNumstat(allocator: std.mem.Allocator, io: std.Io, request: Tra
     if (request.paths.len == 0) return .{ .ok = try allocator.dupe(u8, "") };
     // Read one bounded snapshot for the side, then select byte-exact identities.
     // Passing every path to Git can exceed both per-argument and total argv limits.
-    const prefix = git_command.literal_pathspec_prefix ++ [_][]const u8{ "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z" };
+    const prefix = git_command.literal_pathspec_prefix ++ [_][]const u8{
+        "--no-replace-objects",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--numstat",
+        "-z",
+    };
     const staged = prefix ++ .{"--cached"};
     const result = try git_command.runCaptured(allocator, io, request.context, .{
         .argv = if (request.staged) &staged else &prefix,
@@ -629,18 +640,20 @@ fn loadGitDiff(allocator: std.mem.Allocator, io: std.Io, context: git_command.Di
 }
 
 fn loadGitDiffRange(allocator: std.mem.Allocator, io: std.Io, context: git_command.DirectoryContext, range: []const u8) git_command.Error!LoadResult {
-    const argv = git_diff_unstaged ++ [_][]const u8{range};
+    const argv = [_][]const u8{"git"} ++ git_diff_args ++ [_][]const u8{range};
     return loadGitDiff(allocator, io, context, &argv);
 }
 
 fn loadGitFileDiff(allocator: std.mem.Allocator, io: std.Io, context: git_command.DirectoryContext, request: FileDiffRequest) git_command.Error!LoadResult {
     return switch (request.base) {
         .unstaged => {
-            const argv = git_command.literal_pathspec_prefix ++ git_diff_args ++ [_][]const u8{ "--", request.path };
+            const argv = git_command.literal_pathspec_prefix ++ changes_diff_args ++
+                [_][]const u8{ "--", request.path };
             return loadGitDiff(allocator, io, context, &argv);
         },
         .cached => {
-            const argv = git_command.literal_pathspec_prefix ++ git_diff_args ++ [_][]const u8{ "--cached", "--", request.path };
+            const argv = git_command.literal_pathspec_prefix ++ changes_diff_args ++
+                [_][]const u8{ "--cached", "--", request.path };
             return loadGitDiff(allocator, io, context, &argv);
         },
     };
@@ -1382,6 +1395,38 @@ test "repository path history rejects HEAD movement across the query" {
     defer outcome.deinit(allocator);
     try std.testing.expect(!hook.failed);
     try std.testing.expect(outcome == .unavailable);
+}
+
+test "tracked numstat ignores replace refs for staged and unstaged changes" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try runTestGit(io, &.{ "git", "init", "--initial-branch=main" }, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "one\ntwo\n" });
+    try runTestGit(io, &.{ "git", "add", "--", "a" }, tmp.dir);
+    try runTestGit(io, &.{
+        "git",    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-m", "base",
+    }, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "one\nTWO\n" });
+    try runTestGit(io, &.{ "git", "add", "--", "a" }, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "one\nTWO\nthree\n" });
+    try runTestGit(io, &.{ "git", "replace", ":a", "HEAD:a" }, tmp.dir);
+
+    var environment = try testingLocalGitEnvironment(allocator);
+    defer environment.deinit();
+    for ([_]bool{ true, false }) |staged| {
+        const result = try loadTrackedNumstat(allocator, io, .{
+            .context = .{ .cwd = tmp.dir, .environment = &environment },
+            .staged = staged,
+            .paths = &.{"a"},
+        });
+        defer result.deinit(allocator);
+        try std.testing.expect(result == .ok);
+        const expected = if (staged) "1\t1\ta\x00" else "1\t0\ta\x00";
+        try std.testing.expectEqualStrings(expected, result.ok);
+    }
 }
 
 test "numstat filtering keeps exact raw identities and rejects incomplete records" {

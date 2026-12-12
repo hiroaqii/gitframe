@@ -657,9 +657,17 @@ pub const View = struct {
     /// is in flight, but it must not supply another Git patch. Unrelated retained
     /// projections do not govern the currently displayed primary body.
     fn displayedProjectionReadIsFresh(self: View) bool {
-        const request = self.page.changes_projection.displayed.request() orelse return true;
-        if (!self.navigation.displayedProjectionRequestIsActive(request.*)) return true;
-        return self.page.repository_read_authority.acceptsRead(request.read_epoch);
+        const projection = &self.page.changes_projection;
+        if (projection.displayed.request()) |request| {
+            if (self.navigation.displayedProjectionRequestIsActive(request.*)) {
+                return self.page.repository_read_authority.acceptsRead(request.read_epoch);
+            }
+        }
+        // After a partial stage the primary still shows the original index.
+        // Wait for the selected file's combined diff before building a patch.
+        const pending = projection.pending orelse return true;
+        return pending.kind != .combined_hunks or
+            !self.navigation.displayedProjectionRequestIsActive(pending);
     }
 
     fn activationMembers(self: View) authority.MemberVector {

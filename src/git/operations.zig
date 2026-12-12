@@ -71,8 +71,8 @@ pub fn runOperation(
         .stage_all => runGitAddAll(allocator, io, request.context),
         .unstage_all => runGitUnstage(allocator, io, request.context, &.{"."}),
         .discard_file => |path| runGitDiscard(allocator, io, request.context, path),
-        .stage_patch => |patch| runGitApplyCached(allocator, io, request.context, patch.patch),
-        .unstage_patch => |patch| runGitApplyCachedReverse(allocator, io, request.context, patch.patch),
+        .stage_patch => |patch| applyHunk(allocator, io, request.context, patch.patch, .stage),
+        .unstage_patch => |patch| applyHunk(allocator, io, request.context, patch.patch, .unstage),
         .commit => |commit| runGitCommit(allocator, io, request.context, commit),
         .amend => |commit| runGitAmend(allocator, io, request.context, commit),
         .switch_branch => |switch_branch| runGitSwitchBranch(allocator, io, request.context, switch_branch),
@@ -222,16 +222,93 @@ fn runGitDiscard(allocator: std.mem.Allocator, io: std.Io, context: git_command.
     return operationResultFromGitCommand(allocator, result, "git restore");
 }
 
-fn runGitApplyCached(allocator: std.mem.Allocator, io: std.Io, context: git_command.DirectoryContext, patch: []const u8) git_command.Error!OperationResult {
-    const argv = [_][]const u8{ "git", "apply", "--cached", "--whitespace=nowarn", "-" };
-    const detailed = try runWithStdinDetailed(allocator, io, context, &argv, patch);
-    return operationResultFromGitStdinCommand(allocator, detailed, "git apply --cached");
+const HunkDirection = @import("../diff/patch.zig").Direction;
+
+fn applyHunk(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    context: git_command.DirectoryContext,
+    patch: []const u8,
+    direction: HunkDirection,
+) git_command.Error!OperationResult {
+    const guarded = try guardedHunkPatch(allocator, patch, direction) orelse {
+        return .{ .failed_static = "missing index identity; press r to reload" };
+    };
+    defer allocator.free(guarded);
+    const result = try runGitApplyCached(allocator, io, context, guarded, direction);
+    if (result != .failed) return result;
+    defer result.deinit(allocator);
+    return .{ .failed = try std.fmt.allocPrint(
+        allocator,
+        "press r to reload; {s}",
+        .{result.failed},
+    ) };
 }
 
-fn runGitApplyCachedReverse(allocator: std.mem.Allocator, io: std.Io, context: git_command.DirectoryContext, patch: []const u8) git_command.Error!OperationResult {
-    const argv = [_][]const u8{ "git", "apply", "--cached", "--reverse", "--whitespace=nowarn", "-" };
-    const detailed = try runWithStdinDetailed(allocator, io, context, &argv, patch);
-    return operationResultFromGitStdinCommand(allocator, detailed, "git apply --cached --reverse");
+fn guardedHunkPatch(
+    allocator: std.mem.Allocator,
+    patch: []const u8,
+    direction: HunkDirection,
+) !?[]u8 {
+    var lines = std.mem.splitScalar(u8, patch, '\n');
+    const header = lines.first();
+    const index = lines.next() orelse return null;
+    const from = lines.next() orelse return null;
+    const to = lines.next() orelse return null;
+    if (!std.mem.startsWith(u8, header, "diff --git ") or
+        !std.mem.startsWith(u8, index, "index ") or
+        !std.mem.startsWith(u8, from, "--- ") or
+        !std.mem.startsWith(u8, to, "+++ "))
+    {
+        return null;
+    }
+    var fields = std.mem.splitScalar(u8, index["index ".len..], ' ');
+    var ids = std.mem.splitSequence(u8, fields.first(), "..");
+    const old = ids.first();
+    const new = ids.next() orelse return null;
+    if (ids.next() != null or old.len != new.len or
+        !git_read.validObjectId(old) or !git_read.validObjectId(new))
+    {
+        return null;
+    }
+    const oid = if (direction == .stage) old else new;
+    if (std.mem.allEqual(u8, oid, '0')) return null;
+
+    // A text patch's index line is advisory. Git verifies the full preimage
+    // for a binary change, even when both IDs name the same existing blob.
+    // Check that no-op and apply the selected hunk under one index lock.
+    // --reverse also reverses the order of file patches.
+    return try std.fmt.allocPrint(
+        allocator,
+        "{s}{s}\nindex {s}..{s}\nBinary files {s} and {s} differ\n{s}",
+        .{
+            if (direction == .unstage) patch else "",
+            header,
+            oid,
+            oid,
+            from[4..],
+            to[4..],
+            if (direction == .stage) patch else "",
+        },
+    );
+}
+
+fn runGitApplyCached(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    context: git_command.DirectoryContext,
+    patch: []const u8,
+    direction: HunkDirection,
+) git_command.Error!OperationResult {
+    const common = [_][]const u8{
+        "git", "--no-replace-objects", "apply", "--cached", "--whitespace=nowarn",
+    };
+    const argv: []const []const u8 = switch (direction) {
+        .stage => &(common ++ [_][]const u8{"-"}),
+        .unstage => &(common ++ [_][]const u8{ "--reverse", "-" }),
+    };
+    const detailed = try runWithStdinDetailed(allocator, io, context, argv, patch);
+    return operationResultFromGitStdinCommand(allocator, detailed, "git apply --cached");
 }
 
 fn runGitCommit(allocator: std.mem.Allocator, io: std.Io, context: git_command.DirectoryContext, request: CommitRequest) git_command.Error!OperationResult {
@@ -400,7 +477,13 @@ test "concurrent stdin Git apply preserves malformed large patch diagnostic" {
     defer std.testing.allocator.free(patch);
     @memcpy(patch[0..malformed_prefix.len], malformed_prefix);
     @memset(patch[malformed_prefix.len..], 'x');
-    const result = try runGitApplyCached(std.testing.allocator, io, .{ .cwd = tmp.dir, .environment = &environment }, patch);
+    const result = try runGitApplyCached(
+        std.testing.allocator,
+        io,
+        .{ .cwd = tmp.dir, .environment = &environment },
+        patch,
+        .stage,
+    );
     defer result.deinit(std.testing.allocator);
     switch (result) {
         .failed => |message| try std.testing.expect(std.mem.indexOf(u8, message, "corrupt patch") != null),
@@ -472,6 +555,8 @@ const HunkCase = struct {
     other: []const u8,
     expected: []const u8,
     hunk: usize = 0,
+    concurrent_index: ?[]const u8 = null,
+    replacement: ?[]const u8 = null,
 };
 
 fn stageTestFile(dir: std.Io.Dir, contents: []const u8) !void {
@@ -492,6 +577,12 @@ fn expectHunkOperation(case: HunkCase, reverse: bool) !void {
         "commit", "-m", "base",
     }, tmp.dir);
     if (reverse) try stageTestFile(tmp.dir, case.index);
+    if (case.replacement) |bytes| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = bytes });
+        const oid = try gitOutputAlloc(io, tmp.dir, &.{ "git", "hash-object", "-w", "a" });
+        defer allocator.free(oid);
+        try runTestGit(io, &.{ "git", "replace", ":a", trimLineEnd(oid) }, tmp.dir);
+    }
     const worktree = if (reverse) case.index else case.other;
     try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = worktree });
     var environment = try git_command.LocalGitEnvironment.initFromParent(allocator, null);
@@ -512,6 +603,13 @@ fn expectHunkOperation(case: HunkCase, reverse: bool) !void {
         case.hunk,
         if (reverse) .unstage else .stage,
     );
+    // Model another client between accepting the displayed patch and running Git.
+    if (case.concurrent_index) |bytes| {
+        try stageTestFile(tmp.dir, bytes);
+        try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = worktree });
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "unrelated", .data = "keep\n" });
+    try runTestGit(io, &.{ "git", "add", "--", "unrelated" }, tmp.dir);
     const result = try runOperation(allocator, io, .{
         .context = context,
         .kind = if (reverse)
@@ -520,8 +618,14 @@ fn expectHunkOperation(case: HunkCase, reverse: bool) !void {
             .{ .stage_patch = .{ .patch = patch } },
     });
     defer result.deinit(allocator);
-    try std.testing.expect(result == .ok);
+    if (case.concurrent_index != null) {
+        try std.testing.expect(result == .failed);
+        try std.testing.expect(std.mem.indexOf(u8, result.failed, "reload") != null);
+    } else {
+        try std.testing.expect(result == .ok);
+    }
     try expectIndexBlobForTest(tmp.dir, "a", case.expected);
+    try expectIndexBlobForTest(tmp.dir, "unrelated", "keep\n");
     const file = try tmp.dir.readFileAlloc(io, "a", allocator, .limited(4096));
     defer allocator.free(file);
     try std.testing.expectEqualStrings(worktree, file);
@@ -557,6 +661,45 @@ test "hunk operations anchor to the index regardless of preceding changes" {
                 .hunk = 1,
             }, reverse);
         }
+    }
+}
+
+test "hunk operations refuse stale index blobs even if the context still matches" {
+    const tail = "[B]\n" ++ hunk_before;
+    const original = "[A]\n" ++ hunk_before ++ tail;
+    const selected = "[A]\n" ++ hunk_after ++ tail;
+    for ([_]bool{ false, true }) |reverse| {
+        for ([_][]const u8{ selected, original ++ "external\n" }) |external| {
+            try expectHunkOperation(.{
+                .index = original,
+                .other = selected,
+                .concurrent_index = external,
+                .expected = external,
+            }, reverse);
+        }
+    }
+}
+
+test "hunk operations require the full identity of the raw index blob" {
+    const abbreviated = "diff --git a/a b/a\nindex aaaaaaa..bbbbbbb 100644\n" ++
+        "--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n";
+    for (std.enums.values(HunkDirection)) |direction| {
+        const patch = try guardedHunkPatch(std.testing.allocator, abbreviated, direction);
+        defer if (patch) |bytes| std.testing.allocator.free(bytes);
+        try std.testing.expect(patch == null);
+    }
+
+    // A replacement blob changes the diff bytes without changing the index ID.
+    // Applying that synthetic context to the raw index would edit B instead of A.
+    const tail = "[B]\n" ++ hunk_before;
+    const selected = "[A]\n" ++ hunk_after ++ tail;
+    for ([_]bool{ false, true }) |reverse| {
+        try expectHunkOperation(.{
+            .index = "[A]\na\nb\nc\ndifferent\nd\ne\nf\n" ++ tail,
+            .other = selected,
+            .replacement = "[A]\n" ++ hunk_before ++ tail,
+            .expected = selected,
+        }, reverse);
     }
 }
 
@@ -705,7 +848,9 @@ fn expectIndexBlobForTest(dir: std.Io.Dir, path: []const u8, expected: []const u
     _ = fields.next() orelse return error.MissingIndexMode;
     const oid = fields.next() orelse return error.MissingIndexOid;
     try std.testing.expectEqualStrings("0", fields.next().?);
-    const blob = try gitOutputAlloc(std.testing.io, dir, &.{ "git", "cat-file", "blob", oid });
+    const blob = try gitOutputAlloc(std.testing.io, dir, &.{
+        "git", "--no-replace-objects", "cat-file", "blob", oid,
+    });
     defer allocator.free(blob);
     try std.testing.expectEqualSlices(u8, expected, blob);
 }
