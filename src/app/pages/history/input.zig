@@ -13,6 +13,7 @@ pub const Context = struct {
     focus: interaction.Focus = .history,
     more_row_selected: bool = false,
     picker_ready: bool = false,
+    has_range_anchor: bool = false,
     picker_can_move_previous: bool = false,
     picker_can_move_next: bool = false,
     return_to_accepted: bool = false,

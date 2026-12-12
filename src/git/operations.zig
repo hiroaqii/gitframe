@@ -10,16 +10,46 @@ const git_ref = @import("ref.zig");
 const git_read = @import("read.zig");
 const process_runner = @import("../process/runner.zig");
 
+/// Whether a stopped operation reached its repository-changing command.
+pub const Stop = enum {
+    before_update,
+    during_update,
+    unconfirmed,
+
+    pub fn fromError(err: anyerror) ?Stop {
+        return switch (err) {
+            error.CanceledBeforeUpdate => .before_update,
+            error.CanceledDuringUpdate => .during_update,
+            error.TerminationUnconfirmed => .unconfirmed,
+            else => null,
+        };
+    }
+
+    pub fn message(self: Stop) []const u8 {
+        return switch (self) {
+            .before_update => "canceled before update",
+            .during_update => "canceled. Changes may remain. Check the repository",
+            .unconfirmed => "could not confirm Git stopped. Check running processes and changes",
+        };
+    }
+};
+
 pub const OperationResult = union(enum) {
     ok,
+    stopped: Stop,
     /// Allocated error message from Git. Caller owns and must call `deinit`.
     failed: []u8,
     /// Non-owned fallback error message, used when allocation itself fails.
     failed_static: []const u8,
 
+    pub fn fromError(err: anyerror) OperationResult {
+        if (Stop.fromError(err)) |stop| return .{ .stopped = stop };
+        return .{ .failed_static = @errorName(err) };
+    }
+
     pub fn deinit(self: OperationResult, allocator: std.mem.Allocator) void {
         switch (self) {
-            .ok, .failed_static => {},
+            .ok, .stopped, .failed_static => {},
             .failed => |message| allocator.free(message),
         }
     }
@@ -144,32 +174,42 @@ fn operationResultFromGitStdinCommand(
     };
 }
 
-fn runCaptured(
+fn runBranchRead(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    context: git_command.DirectoryContext,
+    argv: []const []const u8,
+) git_command.Error!process_runner.Result {
+    return git_command.runCaptured(allocator, io, context, .{
+        .argv = argv,
+        .stdout_limit = .limited(4 * 1024),
+        .stderr_limit = .limited(16 * 1024),
+    });
+}
+
+fn runUpdate(
     allocator: std.mem.Allocator,
     io: std.Io,
     context: git_command.DirectoryContext,
     argv: []const []const u8,
     stdout_limit: std.Io.Limit,
-    stderr_limit: std.Io.Limit,
 ) git_command.Error!process_runner.Result {
-    return git_command.runCaptured(allocator, io, context, .{
+    return git_command.runCaptured(allocator, io, context.forUpdate(), .{
         .argv = argv,
         .stdout_limit = stdout_limit,
-        .stderr_limit = stderr_limit,
+        .stderr_limit = .limited(256 * 1024),
     });
 }
 
-fn runWithStdinDetailed(
+fn runUpdateWithStdin(
     allocator: std.mem.Allocator,
     io: std.Io,
     context: git_command.DirectoryContext,
     argv: []const []const u8,
     stdin: []const u8,
-) std.mem.Allocator.Error!process_runner.DetailedResult {
-    return process_runner.runWithStdinDetailed(allocator, io, .{
+) git_command.Error!process_runner.DetailedResult {
+    return git_command.runWithStdinDetailed(allocator, io, context.forUpdate(), .{
         .argv = argv,
-        .cwd = .{ .dir = context.cwd },
-        .environ_map = context.environment.borrow(),
         .stdin = stdin,
         .stdout_limit = .limited(64 * 1024),
         .stderr_limit = .limited(256 * 1024),
@@ -178,7 +218,7 @@ fn runWithStdinDetailed(
 
 fn runGitAdd(allocator: std.mem.Allocator, io: std.Io, context: git_command.DirectoryContext, path: []const u8) git_command.Error!OperationResult {
     const argv = git_command.literal_pathspec_prefix ++ [_][]const u8{ "add", "--", path };
-    const result = try runCaptured(allocator, io, context, &argv, .limited(64 * 1024), .limited(256 * 1024));
+    const result = try runUpdate(allocator, io, context, &argv, .limited(64 * 1024));
     return operationResultFromGitCommand(allocator, result, "git add");
 }
 
@@ -198,13 +238,13 @@ fn runGitUnstage(allocator: std.mem.Allocator, io: std.Io, context: git_command.
             const argv = git_command.literal_pathspec_prefix ++ [_][]const u8{
                 "restore", "--staged", "--source", oid, "--pathspec-from-file=-", "--pathspec-file-nul", "--",
             };
-            break :blk try runWithStdinDetailed(allocator, io, context, &argv, pathspec.items);
+            break :blk try runUpdateWithStdin(allocator, io, context, &argv, pathspec.items);
         },
         .unborn => blk: {
             const argv = git_command.literal_pathspec_prefix ++ [_][]const u8{
                 "rm", "--cached", "-f", "-r", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul", "--",
             };
-            break :blk try runWithStdinDetailed(allocator, io, context, &argv, pathspec.items);
+            break :blk try runUpdateWithStdin(allocator, io, context, &argv, pathspec.items);
         },
     };
     return operationResultFromGitStdinCommand(allocator, detailed, if (head == .unborn) "git rm --cached" else "git restore --staged");
@@ -212,13 +252,13 @@ fn runGitUnstage(allocator: std.mem.Allocator, io: std.Io, context: git_command.
 
 fn runGitAddAll(allocator: std.mem.Allocator, io: std.Io, context: git_command.DirectoryContext) git_command.Error!OperationResult {
     const argv = git_command.literal_pathspec_prefix ++ [_][]const u8{ "add", "--all", "--", "." };
-    const result = try runCaptured(allocator, io, context, &argv, .limited(64 * 1024), .limited(256 * 1024));
+    const result = try runUpdate(allocator, io, context, &argv, .limited(64 * 1024));
     return operationResultFromGitCommand(allocator, result, "git add --all");
 }
 
 fn runGitDiscard(allocator: std.mem.Allocator, io: std.Io, context: git_command.DirectoryContext, path: []const u8) git_command.Error!OperationResult {
     const argv = git_command.literal_pathspec_prefix ++ [_][]const u8{ "restore", "--", path };
-    const result = try runCaptured(allocator, io, context, &argv, .limited(64 * 1024), .limited(256 * 1024));
+    const result = try runUpdate(allocator, io, context, &argv, .limited(64 * 1024));
     return operationResultFromGitCommand(allocator, result, "git restore");
 }
 
@@ -315,7 +355,7 @@ fn runGitApplyCached(
         .stage => &(common ++ [_][]const u8{"-"}),
         .unstage => &(common ++ [_][]const u8{ "--reverse", "-" }),
     };
-    const detailed = try runWithStdinDetailed(allocator, io, context, argv, patch);
+    const detailed = try runUpdateWithStdin(allocator, io, context, argv, patch);
     return operationResultFromGitStdinCommand(allocator, detailed, "git apply --cached");
 }
 
@@ -336,7 +376,7 @@ fn runGitCommitLike(allocator: std.mem.Allocator, io: std.Io, context: git_comma
         if (request.body == null) amend_argv_subject[0..] else amend_argv_with_body[0..]
     else if (request.body == null) argv_subject[0..] else argv_with_body[0..];
 
-    const result = try runCaptured(allocator, io, context, argv, .limited(256 * 1024), .limited(256 * 1024));
+    const result = try runUpdate(allocator, io, context, argv, .limited(256 * 1024));
     return operationResultFromGitCommand(allocator, result, "git commit");
 }
 
@@ -349,7 +389,7 @@ fn runGitSwitchBranch(allocator: std.mem.Allocator, io: std.Io, context: git_com
         return .{ .failed_static = "branch list changed; reopen branch switch and try again" };
     }
     const argv = [_][]const u8{ "git", "switch", "--no-guess", "--", request.target_branch };
-    const result = try runCaptured(allocator, io, context, &argv, .limited(128 * 1024), .limited(256 * 1024));
+    const result = try runUpdate(allocator, io, context, &argv, .limited(128 * 1024));
     return operationResultFromGitCommand(allocator, result, "git switch");
 }
 
@@ -362,7 +402,7 @@ fn verifyCurrentBranchSnapshot(allocator: std.mem.Allocator, io: std.Io, context
 /// Returns an owned live HEAD only while the requested branch is current.
 pub fn readCurrentBranchOid(allocator: std.mem.Allocator, io: std.Io, context: git_command.DirectoryContext, branch: ?[]const u8) git_command.Error!?[]u8 {
     const branch_argv = [_][]const u8{ "git", "symbolic-ref", "--quiet", "HEAD" };
-    const branch_result = try runCaptured(allocator, io, context, &branch_argv, .limited(4 * 1024), .limited(16 * 1024));
+    const branch_result = try runBranchRead(allocator, io, context, &branch_argv);
     defer branch_result.deinit(allocator);
     switch (branch_result.term) {
         .exited => |code| if (code != (if (branch != null) @as(u8, 0) else @as(u8, 1))) return null,
@@ -374,7 +414,7 @@ pub fn readCurrentBranchOid(allocator: std.mem.Allocator, io: std.Io, context: g
     }
 
     const oid_argv = [_][]const u8{ "git", "rev-parse", "--verify", "HEAD" };
-    const oid_result = try runCaptured(allocator, io, context, &oid_argv, .limited(4 * 1024), .limited(16 * 1024));
+    const oid_result = try runBranchRead(allocator, io, context, &oid_argv);
     defer oid_result.deinit(allocator);
     switch (oid_result.term) {
         .exited => |code| if (code != 0) return null,
@@ -387,7 +427,7 @@ fn verifyBranchOid(allocator: std.mem.Allocator, io: std.Io, context: git_comman
     const ref = std.fmt.allocPrint(allocator, "refs/heads/{s}", .{branch}) catch return error.OutOfMemory;
     defer allocator.free(ref);
     const argv = [_][]const u8{ "git", "rev-parse", "--verify", ref };
-    const result = try runCaptured(allocator, io, context, &argv, .limited(4 * 1024), .limited(16 * 1024));
+    const result = try runBranchRead(allocator, io, context, &argv);
     defer result.deinit(allocator);
     switch (result.term) {
         .exited => |code| if (code != 0) return false,

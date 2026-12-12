@@ -80,6 +80,16 @@ Press `?` for the current view's controls, or `q` to quit from a main view.
 Prompts and dialogs show their own controls; `Esc` closes or cancels the
 current interaction.
 
+If a local Git operation is waiting on a hook or filter, press `Esc` in
+the main view to stop it and keep using GitFrame. Close any prompt or
+selection first. Pressing `q` in the main view stops Git and quits.
+Local operations have no automatic timeout. After a stop request, GitFrame
+gives Git and its child processes one second to exit before forcing a stop.
+
+Canceling cannot undo changes Git has already made. Wait for the view to
+refresh and check the index, branch, or stash before retrying. If GitFrame
+cannot confirm that Git stopped, check for running processes first.
+
 ### Review, stage, and commit
 
 1. Select a file with `j` / `k` or the arrow keys to inspect its diff.
@@ -206,6 +216,12 @@ files. These marks track your review during the current session; they do
 not stage files or create commits. `F` cycles the file filter. If files seem
 to be missing, check both the filter and whether reviewed files are hidden.
 
+The Changes sidebar totals include hidden files and both staged and unstaged
+changes. Both totals show `?` until Git status is available. An automatic
+refresh keeps the totals for the previous view while it remains on screen.
+Once the file list is known, a loaded binary diff counts as zero hunks.
+If any file's hunk count is unavailable, the sidebar shows `? hunks`.
+
 Other operations are available from Changes. Push and pull are also available
 from Repository, using the same keys, confirmation, cancellation, and retry flow:
 
@@ -285,6 +301,9 @@ copying work as described in [Basic usage](#basic-usage).
 Compare shows the difference from the merge base of the selected Base branch
 and the current `HEAD` to `HEAD`, using the same comparison basis as
 `git diff BASE...HEAD`.
+
+If GitFrame detects a change to `HEAD` during loading, it retries once. If it
+asks you to refresh, press `r` after the checkout or commit finishes.
 
 Press `m` to choose the Base branch. This changes the comparison without
 checking out that branch. Working-tree and index changes belong in Changes

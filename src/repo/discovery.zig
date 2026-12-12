@@ -195,11 +195,20 @@ fn resolveRepoRootInDir(
     cwd: std.Io.Dir,
     environment: *const git_command.LocalGitEnvironment,
 ) ResolveRepoRootError![]u8 {
-    const result = try git_command.runCaptured(allocator, io, .{ .cwd = cwd, .environment = environment }, .{
+    const result = git_command.runCaptured(allocator, io, .{
+        .cwd = cwd,
+        .environment = environment,
+    }, .{
         .argv = &.{ "git", "rev-parse", "--show-toplevel" },
         .stdout_limit = .limited(16 * 1024),
         .stderr_limit = .limited(16 * 1024),
-    });
+    }) catch |err| switch (err) {
+        // Discovery cannot authorize an update. An interrupted read is a
+        // command failure, never evidence that the directory is not a repo.
+        error.CanceledDuringUpdate => unreachable,
+        error.CanceledBeforeUpdate, error.TerminationUnconfirmed => return error.SpawnFailed,
+        else => |failure| return failure,
+    };
     defer allocator.free(result.stderr);
 
     switch (result.term) {

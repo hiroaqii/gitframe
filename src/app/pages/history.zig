@@ -623,6 +623,7 @@ pub const HistoryPageState = struct {
             .diff_view = self.current_view == .diff and self.accepted != null,
             .focus = self.interaction_state.focus,
             .more_row_selected = !self.catalog_hidden and self.catalog.moreRowSelected(),
+            .has_range_anchor = self.draft.anchor() != null,
             .picker_ready = !self.catalog_hidden and self.catalog.records.items.len > 0,
             .picker_can_move_previous = !self.catalog_hidden and self.catalog.canMovePrevious(),
             .picker_can_move_next = !self.catalog_hidden and self.catalog.canMoveNext(),

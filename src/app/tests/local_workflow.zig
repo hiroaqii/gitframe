@@ -569,6 +569,93 @@ fn drainChangesTasks(app: *App, ctx: *chasen.testing.TestCtx(App.Msg)) !void {
     return error.UnexpectedChangesReloadLoop;
 }
 
+fn drainAndExpectChangesSummary(
+    app: *App,
+    ctx: *chasen.testing.TestCtx(App.Msg),
+    expected: []const u8,
+) !void {
+    try drainChangesTasks(app, ctx);
+    var screen: chasen.testing.TestSurface = undefined;
+    try screen.init(120, 32);
+    defer screen.deinit();
+    try app.view(&screen.surface);
+    try app_test_support.expectSnapshotContains(&screen, expected);
+}
+
+fn initWorkflowChanges(dir: std.Io.Dir) !App {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const root = try dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(root);
+    var app: App = .{
+        .allocator = allocator,
+        .config = .{ .source = .unstaged },
+        .terminal_size = .{ .width = 120, .height = 32 },
+    };
+    errdefer app.deinit(.{ .allocator = allocator, .io = io });
+    app.repo_session.repo_state.discovery = try testSingleRepoDiscovery(allocator, root);
+    app.repo_session.repo_state.root = try repo_root_capability.RootCapability.openCanonical(root);
+    activateChanges(&app);
+    return app;
+}
+
+test "changes sidebar keeps totals when reloading the second mixed or staged file" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const gap = "2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n";
+    const worktree = "ONE\n" ++ gap ++ "TWELVE\n";
+    try checkWorkflowGit(tmp.dir, &.{ "git", "init", "--initial-branch=main" }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "old\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "z", .data = "one\n" ++ gap ++ "twelve\n" });
+    try checkWorkflowGit(tmp.dir, &.{ "git", "add", "--", "a", "z" }, null);
+    try checkWorkflowGit(tmp.dir, &.{
+        "git",    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-m", "base",
+    }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "new\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "z", .data = worktree });
+
+    var app = try initWorkflowChanges(tmp.dir);
+    defer app.deinit(.{ .allocator = allocator, .io = io });
+    var ctx: chasen.testing.TestCtx(App.Msg) = undefined;
+    ctx.init(allocator, io);
+    defer ctx.deinit();
+    const reload = chasen.Event{ .key_press = .{ .codepoint = 'r' } };
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainChangesTasks(&app, &ctx);
+    for ([_]u21{ 'j', chasen.Key.tab, ' ' }) |key| {
+        try app.update(app.handleEvent(.{ .key_press = .{ .codepoint = key } }).?, &ctx.ctx);
+    }
+    try drainAndExpectChangesSummary(&app, &ctx, "2 files / 3 hunks");
+    try checkWorkflowGit(tmp.dir, &.{ "git", "show", ":z" }, "ONE\n" ++ gap ++ "twelve\n");
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "2 files / 3 hunks");
+
+    for ([_]u21{ 'J', ' ' }) |key| {
+        try app.update(app.handleEvent(.{ .key_press = .{ .codepoint = key } }).?, &ctx.ctx);
+    }
+    try drainAndExpectChangesSummary(&app, &ctx, "2 files / 3 hunks");
+    try checkWorkflowGit(tmp.dir, &.{ "git", "show", ":z" }, worktree);
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "2 files / 3 hunks");
+    const navigation = changesNavigation(&app).view();
+    try std.testing.expectEqualStrings("z", navigation.selectedStagePathKey().?);
+
+    // Let the staged preview finish before status, reversing the normal test order.
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    var status = ctx.takeTask(0).?;
+    defer status.deinit();
+    try drainAndExpectChangesSummary(&app, &ctx, "? files / ? hunks");
+    try std.testing.expect(app.pages.changes.status_load.isPending());
+    try std.testing.expectEqualStrings("z", navigation.selectedStagePathKey().?);
+    try std.testing.expect(navigation.activeCachedDiffProjection() != null);
+    try app.update(try status.run(), &ctx.ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "2 files / 3 hunks");
+    try std.testing.expectEqualStrings("z", navigation.selectedStagePathKey().?);
+}
+
 test "unstaging the last mixed hunk restores both hunks and targets the same change" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -590,22 +677,14 @@ test "unstaging the last mixed hunk restores both hunks and targets the same cha
     try checkWorkflowGit(tmp.dir, &.{ "git", "add", "--", "a" }, null);
     try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = worktree });
 
-    const root = try tmp.dir.realPathFileAlloc(io, ".", allocator);
-    defer allocator.free(root);
-    var app: App = .{
-        .allocator = allocator,
-        .config = .{ .source = .unstaged },
-        .terminal_size = .{ .width = 120, .height = 32 },
-    };
+    var app = try initWorkflowChanges(tmp.dir);
     defer app.deinit(.{ .allocator = allocator, .io = io });
-    app.repo_session.repo_state.discovery = try testSingleRepoDiscovery(allocator, root);
-    app.repo_session.repo_state.root = try repo_root_capability.RootCapability.openCanonical(root);
-    activateChanges(&app);
     var ctx: chasen.testing.TestCtx(App.Msg) = undefined;
     ctx.init(allocator, io);
     defer ctx.deinit();
-    try app.update(app.handleEvent(.{ .key_press = .{ .codepoint = 'r' } }).?, &ctx.ctx);
-    try drainChangesTasks(&app, &ctx);
+    const reload = chasen.Event{ .key_press = .{ .codepoint = 'r' } };
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "1 files / 2 hunks");
     const tab = chasen.Event{ .key_press = .{ .codepoint = chasen.Key.tab } };
     try app.update(app.handleEvent(tab).?, &ctx.ctx);
 
@@ -618,16 +697,90 @@ test "unstaging the last mixed hunk restores both hunks and targets the same cha
     const pending = ctx.pendingTaskCount();
     try app.update(app.handleEvent(space).?, &ctx.ctx);
     try std.testing.expectEqual(pending, ctx.pendingTaskCount());
-    try drainChangesTasks(&app, &ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "1 files / 2 hunks");
 
     const view = changesNavigation(&app).view();
     try std.testing.expectEqual(2, view.displayedDiffFile().?.hunks.len);
     try std.testing.expectEqual(0, view.selectedHunkIndex().?);
     try std.testing.expect(view.diffCursorIsVisible());
     try app.update(app.handleEvent(space).?, &ctx.ctx);
-    try drainChangesTasks(&app, &ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "1 files / 2 hunks");
     try checkWorkflowGit(tmp.dir, index, staged);
     const contents = try tmp.dir.readFileAlloc(io, "a", allocator, .limited(4096));
     defer allocator.free(contents);
     try std.testing.expectEqualStrings(worktree, contents);
+
+    try checkWorkflowGit(tmp.dir, &.{ "git", "add", "--", "a" }, null);
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainAndExpectChangesSummary(&app, &ctx, "1 files / 2 hunks");
+}
+
+test "local action cancel keeps the fence until the queued task reports and reloads before retry" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try checkWorkflowGit(tmp.dir, &.{ "git", "init", "--initial-branch=main" }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "old\n" });
+    try checkWorkflowGit(tmp.dir, &.{ "git", "add", "--", "a" }, null);
+    try checkWorkflowGit(tmp.dir, &.{
+        "git",    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-m", "base",
+    }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "new\n" });
+    var app = try initWorkflowChanges(tmp.dir);
+    defer app.deinit(.{ .allocator = allocator, .io = io });
+    var ctx: chasen.testing.TestCtx(App.Msg) = undefined;
+    ctx.init(allocator, io);
+    defer ctx.deinit();
+    const reload = chasen.Event{ .key_press = .{ .codepoint = 'r' } };
+    const stage = chasen.Event{ .key_press = .{ .codepoint = ' ' } };
+    const escape = chasen.Event{ .key_press = .{ .codepoint = chasen.Key.escape } };
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainChangesTasks(&app, &ctx);
+    try app.update(app.handleEvent(stage).?, &ctx.ctx);
+    const lifecycle = app.action_runtime.view();
+    const owner = lifecycle.acceptedPending().?;
+    try expectLocalCancelHint(&app, true);
+    app.pages.changes.search.mode = true;
+    try expectLocalCancelHint(&app, false);
+    try app.update(app.handleEvent(escape).?, &ctx.ctx);
+    try std.testing.expect(!lifecycle.localCanceling());
+    const stop = app.handleEvent(escape).?;
+    try app.update(stop, &ctx.ctx);
+    try app.update(stop, &ctx.ctx);
+    try std.testing.expect(lifecycle.isAccepted(owner));
+    try std.testing.expect(owner.cancellation().?.requested());
+    try std.testing.expect(!app.pages.changes.repository_read_authority.mayStartRepositoryRead());
+
+    var task = ctx.takeTask(0).?;
+    defer task.deinit();
+    const terminal = try task.run();
+    try std.testing.expectEqual(.before_update, terminal.action_finished.stage_file.result.stopped);
+    try app.update(terminal, &ctx.ctx);
+    try std.testing.expect(!lifecycle.hasPending());
+    try std.testing.expect(!changesActionFence(&app).view().hasActionCursor());
+    try std.testing.expect(ctx.pendingTaskCount() > 0);
+    if (app.handleEvent(stage)) |msg| try app.update(msg, &ctx.ctx);
+    try std.testing.expect(!lifecycle.hasPending());
+    try drainChangesTasks(&app, &ctx);
+    try checkWorkflowGit(tmp.dir, &.{ "git", "show", ":a" }, "old\n");
+
+    try app.update(app.handleEvent(stage).?, &ctx.ctx);
+    try app.update(stop, &ctx.ctx);
+    try std.testing.expect(!lifecycle.localCanceling());
+    try drainChangesTasks(&app, &ctx);
+    try checkWorkflowGit(tmp.dir, &.{ "git", "show", ":a" }, "new\n");
+}
+
+fn expectLocalCancelHint(app: *const App, visible: bool) !void {
+    var screen: chasen.testing.TestSurface = undefined;
+    try screen.init(120, 32);
+    defer screen.deinit();
+    try app.view(&screen.surface);
+    if (visible) {
+        try app_test_support.expectSnapshotContains(&screen, "Esc: cancel");
+    } else {
+        try app_test_support.expectSnapshotNotContains(&screen, "Esc: cancel");
+    }
 }

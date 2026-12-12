@@ -42,6 +42,8 @@ pub const CancellationView = struct {
 pub const ProcessControl = struct {
     deadline: ?std.Io.Clock.Timestamp = null,
     cancellation: ?CancellationView = null,
+    /// Only the task which owns the child can observe its Io cancellation.
+    task_cancellation: bool = false,
 };
 
 /// Captured bytes whose entire allocation is securely cleared before free.
@@ -102,7 +104,6 @@ pub const ControlledFailure = union(enum) {
     unsupported_process_control,
     spawn: anyerror,
     stdin_start: std.Io.ConcurrentError,
-    stdin: anyerror,
     control_start: std.Io.ConcurrentError,
     capture: anyerror,
     terminate: anyerror,
@@ -112,7 +113,9 @@ pub const ControlledFailure = union(enum) {
         return switch (self) {
             .empty_argv => "EmptyArgv",
             .unsupported_process_control => "UnsupportedProcessControl",
-            inline .spawn, .stdin_start, .stdin, .control_start, .capture, .terminate, .wait => |err| @errorName(err),
+            inline .spawn, .stdin_start, .control_start, .capture, .terminate, .wait => |err| {
+                return @errorName(err);
+            },
         };
     }
 };
@@ -124,6 +127,8 @@ pub const SpawnPhase = enum { not_started, started };
 /// completes before cancellation or timeout is accepted.
 pub const ControlledResult = union(enum) {
     completed: CapturedResult,
+    /// Preserve both the failed write and the child's own diagnostic, even on exit 0.
+    stdin_failed: struct { err: anyerror, result: CapturedResult },
     canceled: SpawnPhase,
     timed_out: SpawnPhase,
     failed: ControlledFailure,
@@ -131,6 +136,7 @@ pub const ControlledResult = union(enum) {
     pub fn deinit(self: *ControlledResult, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .completed => |*result| result.deinit(allocator),
+            .stdin_failed => |*failure| failure.result.deinit(allocator),
             .canceled, .timed_out, .failed => {},
         }
         self.* = .{ .failed = .empty_argv };
@@ -436,12 +442,20 @@ fn pumpStdin(file: std.Io.File, io: std.Io, stdin: []const u8) ?anyerror {
 const ControlTerminal = enum {
     canceled,
     timed_out,
+
+    fn result(self: ControlTerminal, phase: SpawnPhase) ControlledResult {
+        return switch (self) {
+            .canceled => .{ .canceled = phase },
+            .timed_out => .{ .timed_out = phase },
+        };
+    }
 };
 
 const ControlledTestHooks = struct {
     terminate_grace: std.Io.Duration = .fromSeconds(1),
     wait_failure_after_reap: ?anyerror = null,
     group_signal_failure: ?anyerror = null,
+    fail_group_observation: bool = false,
     lifecycle_audit: ?*ControlledLifecycleAudit = null,
     ready_race: ?*ControlledReadyRace = null,
     synchronize_final_signal_after_child_exit: bool = false,
@@ -533,6 +547,21 @@ fn supportsControlledProcessGroups() bool {
     };
 }
 
+/// Keep spawn, pipe ownership, termination and the destructive wait protected.
+/// Re-arm only a cancellation actually consumed by the owning task. The task
+/// can still need to execute another command after this call.
+fn pollOwner(io: std.Io, control: ProcessControl) ?ControlTerminal {
+    if (control.task_cancellation) {
+        const protection = io.swapCancelProtection(.unblocked);
+        defer _ = io.swapCancelProtection(protection);
+        io.checkCancel() catch {
+            io.recancel();
+            return .canceled;
+        };
+    }
+    return pollControl(io, control);
+}
+
 fn pollControl(io: std.Io, control: ProcessControl) ?ControlTerminal {
     if (control.cancellation) |cancellation| {
         if (cancellation.requested()) return .canceled;
@@ -545,19 +574,10 @@ fn pollControl(io: std.Io, control: ProcessControl) ?ControlTerminal {
 }
 
 fn captureTimeout(io: std.Io, control: ProcessControl) std.Io.Timeout {
-    if (control.cancellation == null) {
-        return if (control.deadline) |deadline| .{ .deadline = deadline } else .none;
+    if (control.task_cancellation or control.cancellation != null) {
+        return controlledPollTimeout(io, control);
     }
-
-    const clock = if (control.deadline) |deadline| deadline.clock else std.Io.Clock.awake;
-    const poll_deadline = std.Io.Clock.Timestamp.fromNow(io, .{
-        .raw = .fromMilliseconds(8),
-        .clock = clock,
-    });
-    if (control.deadline) |deadline| {
-        if (deadline.compare(.lte, poll_deadline)) return .{ .deadline = deadline };
-    }
-    return .{ .deadline = poll_deadline };
+    return if (control.deadline) |deadline| .{ .deadline = deadline } else .none;
 }
 
 fn watchControl(io: std.Io, control: ProcessControl, hooks: ControlledTestHooks) ControlWatchResult {
@@ -690,6 +710,16 @@ fn darwinProcessGroupExiting(
     allocator: std.mem.Allocator,
     query: *const @TypeOf(std.c.sysctl),
 ) bool {
+    return (darwinGroupState(pid, allocator, query) orelse .running) != .running;
+}
+
+const GroupState = enum { running, exiting, terminal };
+
+fn darwinGroupState(
+    pid: std.posix.pid_t,
+    allocator: std.mem.Allocator,
+    query: *const @TypeOf(std.c.sysctl),
+) ?GroupState {
     const c = DarwinProcessInfo;
     const mib = [_]c_int{ c.CTL_KERN, c.KERN_PROC, c.KERN_PROC_PGRP, pid };
     const max_bytes = 4 * 1024 * 1024;
@@ -698,27 +728,66 @@ fn darwinProcessGroupExiting(
         switch (std.c.errno(query(&mib, mib.len, null, &size, null, 0))) {
             .SUCCESS => {},
             .INTR, .NOMEM => continue,
-            else => return false,
+            else => return null,
         }
-        if (size > max_bytes or size % @sizeOf(c.struct_kinfo_proc) != 0) return false;
+        if (size > max_bytes or size % @sizeOf(c.struct_kinfo_proc) != 0) return null;
         // Even a zero size query needs a non-null data buffer for a fresh,
         // complete snapshot rather than another size-only observation.
-        const members = allocator.alloc(c.struct_kinfo_proc, @max(1, size / @sizeOf(c.struct_kinfo_proc))) catch return false;
+        const count = @max(1, size / @sizeOf(c.struct_kinfo_proc));
+        const members = allocator.alloc(c.struct_kinfo_proc, count) catch return null;
         defer allocator.free(members);
         size = std.mem.sliceAsBytes(members).len;
         switch (std.c.errno(query(&mib, mib.len, members.ptr, &size, null, 0))) {
             .SUCCESS => {},
             .INTR, .NOMEM => continue,
-            else => return false,
+            else => return null,
         }
-        if (size > std.mem.sliceAsBytes(members).len or size % @sizeOf(c.struct_kinfo_proc) != 0) return false;
-        for (members[0 .. size / @sizeOf(c.struct_kinfo_proc)]) |member| {
-            if (member.kp_proc.p_pid <= 0 or member.kp_eproc.e_pgid != pid) return false;
-            if (member.kp_proc.p_stat != c.SZOMB and member.kp_proc.p_flag & c.P_WEXIT == 0) return false;
+        const stride = @sizeOf(c.struct_kinfo_proc);
+        if (size > std.mem.sliceAsBytes(members).len or size % stride != 0) return null;
+        var state: GroupState = .terminal;
+        for (members[0 .. size / stride]) |member| {
+            if (member.kp_proc.p_pid <= 0 or member.kp_eproc.e_pgid != pid) return null;
+            if (member.kp_proc.p_stat == c.SZOMB) continue;
+            if (member.kp_proc.p_flag & c.P_WEXIT == 0) return .running;
+            state = .exiting;
         }
-        return true;
+        return state;
     }
-    return false;
+    return null;
+}
+
+fn groupTerminal(io: std.Io, pid: std.posix.pid_t, hooks: ControlledTestHooks) !bool {
+    std.debug.assert(pid > 0);
+    if (hooks.fail_group_observation) return error.GroupTerminationUnconfirmed;
+    switch (builtin.os.tag) {
+        .linux => return @import("linux_group.zig").terminal(io, pid) catch
+            return error.GroupTerminationUnconfirmed,
+        .macos => {
+            const state = darwinGroupState(pid, std.heap.page_allocator, &std.c.sysctl) orelse
+                return error.GroupTerminationUnconfirmed;
+            return state == .terminal;
+        },
+        else => unreachable,
+    }
+}
+
+/// SIGKILL is asynchronous. Keep the leader waitable, pinning the group
+/// identity until there are no more live members. This budget is exclusively
+/// for cleanup and never limits the duration of a local Git operation.
+fn confirmGroupTermination(io: std.Io, pid: std.posix.pid_t, hooks: ControlledTestHooks) !void {
+    const budget_ms = 200;
+    const limit = std.Io.Clock.Timestamp.fromNow(io, .{
+        .clock = .awake,
+        .raw = .fromMilliseconds(budget_ms),
+    });
+    for (0..budget_ms + 1) |_| {
+        // Membership can change during a scan. Only a complete subsequent
+        // snapshot can turn an observation failure into confirmed termination.
+        if (groupTerminal(io, pid, hooks) catch false) return;
+        if (limit.compare(.lte, .now(io, .awake))) break;
+        io.sleep(.fromMilliseconds(1), .awake) catch unreachable;
+    }
+    return error.GroupTerminationUnconfirmed;
 }
 
 fn signalDirectChild(
@@ -761,10 +830,10 @@ fn reapChild(
     hooks: ControlledTestHooks,
 ) anyerror!std.process.Child.Term {
     if (hooks.lifecycle_audit) |audit| audit.wait_calls += 1;
+    std.debug.assert(child.id != null);
     const term = try child.wait(io);
-    if (hooks.lifecycle_audit) |audit| {
-        if (child.id == null) audit.reaps += 1;
-    }
+    std.debug.assert(child.id == null);
+    if (hooks.lifecycle_audit) |audit| audit.reaps += 1;
     if (hooks.wait_failure_after_reap) |err| return err;
     return term;
 }
@@ -778,19 +847,37 @@ fn synchronizeFinalSignal(io: std.Io, hooks: ControlledTestHooks) void {
     }
 }
 
+fn terminateGroup(
+    child: *const std.process.Child,
+    io: std.Io,
+    pid: std.posix.pid_t,
+    hooks: ControlledTestHooks,
+) ?anyerror {
+    std.debug.assert(child.id.? == pid and pid > 0);
+    const term_failure = beginGroupTermination(child, pid, hooks);
+    io.sleep(hooks.terminate_grace, .awake) catch unreachable;
+    synchronizeFinalSignal(io, hooks);
+    const kill_failure = finishGroupTermination(child, pid, hooks);
+    confirmGroupTermination(io, pid, hooks) catch |err| return err;
+    return term_failure orelse kill_failure;
+}
+
 fn terminateGroupAndReap(
     child: *std.process.Child,
     io: std.Io,
     pid: std.posix.pid_t,
     hooks: ControlledTestHooks,
 ) ?ControlledFailure {
-    var terminate_error = beginGroupTermination(child, pid, hooks);
-    io.sleep(hooks.terminate_grace, .awake) catch unreachable;
-    synchronizeFinalSignal(io, hooks);
-    if (finishGroupTermination(child, pid, hooks)) |err| {
-        if (terminate_error == null) terminate_error = err;
-    }
+    const terminate_error = terminateGroup(child, io, pid, hooks);
+    return reapTerminatedChild(child, io, hooks, terminate_error);
+}
 
+fn reapTerminatedChild(
+    child: *std.process.Child,
+    io: std.Io,
+    hooks: ControlledTestHooks,
+    terminate_error: ?anyerror,
+) ?ControlledFailure {
     _ = reapChild(child, io, hooks) catch |err| return .{ .wait = err };
     if (terminate_error) |err| return .{ .terminate = err };
     return null;
@@ -845,18 +932,13 @@ fn waitForControlledChild(
 
     const control_result = controlResultFromEvents(ready[0..ready_len]).?;
     const terminal = control_result catch unreachable;
-    var terminate_error = beginGroupTermination(child, pid, hooks);
-    io.sleep(hooks.terminate_grace, .awake) catch unreachable;
-    synchronizeFinalSignal(io, hooks);
-    // The observer uses WNOWAIT, so the direct child remains the original
-    // PID/PGID anchor through the final group and direct-child signals even
-    // when TERM made it a zombie during the grace period.
-    if (finishGroupTermination(child, pid, hooks)) |err| {
-        if (terminate_error == null) terminate_error = err;
-    }
+    // The observer uses WNOWAIT. Retain the leader as the PID/PGID anchor
+    // through the final signals and the group observation.
+    const terminate_error = terminateGroup(child, io, pid, hooks);
     select.cancelDiscard();
-    _ = reapChild(child, io, hooks) catch |err| return .{ .failed = .{ .wait = err } };
-    if (terminate_error) |err| return .{ .failed = .{ .terminate = err } };
+    if (reapTerminatedChild(child, io, hooks, terminate_error)) |problem| {
+        return .{ .failed = problem };
+    }
     return .{ .stopped = terminal };
 }
 
@@ -940,17 +1022,31 @@ fn drainControlledPipes(
     });
     while (true) {
         multi_reader.fill(64, .{ .deadline = deadline }) catch |err| switch (err) {
-            error.EndOfStream => return controlledLimitError(multi_reader, options),
+            error.EndOfStream => {
+                multi_reader.checkAnyError() catch |failure| return failure;
+                return controlledLimitError(multi_reader, options);
+            },
             else => return err,
         };
         if (controlledLimitError(multi_reader, options)) |err| return err;
     }
 }
 
-/// Run a child in one dedicated process group while concurrently pumping a
-/// bounded stdin document and capturing both output streams. Unlike the
-/// existing controlled capture entry below, every terminal drains and empties
-/// the process group before the direct leader is reaped.
+/// The local command boundary always honors the owner task's cancellation.
+/// Empty input is immediate EOF. Keep the two stream limits distinct so the
+/// repository domain can decide whether to coalesce them.
+pub fn runLocal(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    options: Options,
+    cancellation: ?CancellationView,
+) ControlledResult {
+    return runControlled(allocator, io, options, .{
+        .control = .{ .task_cancellation = true, .cancellation = cancellation },
+        .pump = options.stdin.len != 0,
+    });
+}
+
 pub fn runWithStdinControlled(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -969,152 +1065,14 @@ fn runWithStdinControlledInternal(
     control: ProcessControl,
     hooks: ControlledTestHooks,
 ) ControlledResult {
-    if (options.argv.len == 0) return .{ .failed = .empty_argv };
-    if (comptime !supportsControlledProcessGroups()) {
-        return .{ .failed = .unsupported_process_control };
-    }
-
-    const previous_cancel_protection = io.swapCancelProtection(.blocked);
-    defer _ = io.swapCancelProtection(previous_cancel_protection);
-    if (pollControl(io, control)) |terminal| return switch (terminal) {
-        .canceled => .{ .canceled = .not_started },
-        .timed_out => .{ .timed_out = .not_started },
-    };
-
-    var child = std.process.spawn(io, .{
-        .argv = options.argv,
-        .cwd = options.cwd,
-        .environ_map = options.environ_map,
-        .stdin = .pipe,
-        .stdout = .pipe,
-        .stderr = .pipe,
-        .pgid = 0,
-    }) catch |err| return .{ .failed = .{ .spawn = err } };
-    const pid = child.id.?;
-    var child_owned = true;
-    defer if (child_owned) child.kill(io);
-
-    var zeroizing_allocator: ZeroizingAllocator = .{ .child = allocator };
-    const capture_allocator = switch (capture_mode) {
-        .ordinary => allocator,
-        .sensitive => zeroizing_allocator.allocator(),
-    };
-    var multi_reader_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
-    var multi_reader: std.Io.File.MultiReader = undefined;
-    multi_reader.init(capture_allocator, io, multi_reader_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
-    defer multi_reader.deinit();
-
-    const stdin_file = child.stdin.?;
-    child.stdin = null;
-    var stdin_future: ?std.Io.Future(?anyerror) = null;
-    var stdin_start_error: ?std.Io.ConcurrentError = null;
-    if (options.stdin.len == 0) {
-        stdin_file.close(io);
-    } else {
-        if (io.concurrent(pumpStdin, .{ stdin_file, io, options.stdin })) |future| {
-            stdin_future = future;
-        } else |err| {
-            stdin_start_error = err;
-            stdin_file.close(io);
-        }
-    }
-    defer {
-        if (stdin_future) |*future| _ = future.cancel(io);
-    }
-
-    var leader_ready = false;
-    var observer_error: ?anyerror = null;
-    var capture_error: ?anyerror = null;
-    var stopped: ?ControlTerminal = null;
-    while (stdin_start_error == null) {
-        const exited_before = childExitedWithoutReaping(pid) catch |err| {
-            observer_error = err;
-            break;
-        };
-        if (exited_before) {
-            leader_ready = true;
-            recordChildExitObserved(hooks);
-            break;
-        }
-
-        multi_reader.fill(64, controlledPollTimeout(io, control)) catch |err| switch (err) {
-            error.Timeout, error.EndOfStream => {},
-            else => {
-                capture_error = err;
-                break;
-            },
-        };
-        multi_reader.checkAnyError() catch |err| {
-            capture_error = err;
-            break;
-        };
-        if (controlledLimitError(&multi_reader, options)) |err| {
-            capture_error = err;
-            break;
-        }
-
-        // Check the non-reaping child state on both sides of control polling;
-        // a leader already ready in this observation batch wins the race.
-        const exited_after = childExitedWithoutReaping(pid) catch |err| {
-            observer_error = err;
-            break;
-        };
-        if (exited_after) {
-            leader_ready = true;
-            recordChildExitObserved(hooks);
-            break;
-        }
-        if (pollControl(io, control)) |terminal| {
-            const exited_with_control = childExitedWithoutReaping(pid) catch |err| {
-                observer_error = err;
-                break;
-            };
-            if (exited_with_control) {
-                leader_ready = true;
-                recordChildExitObserved(hooks);
-            } else stopped = terminal;
-            break;
-        }
-    }
-
-    var stdin_error: ?anyerror = null;
-    if (stdin_future) |*future| {
-        stdin_error = future.cancel(io);
-        stdin_future = null;
-        if (stdin_error) |err| {
-            if (err == error.Canceled) stdin_error = null;
-        }
-    }
-
-    var terminate_error = beginGroupTermination(&child, pid, hooks);
-    io.sleep(hooks.terminate_grace, .awake) catch unreachable;
-    synchronizeFinalSignal(io, hooks);
-    if (finishGroupTermination(&child, pid, hooks)) |err| {
-        if (terminate_error == null) terminate_error = err;
-    }
-    const drain_error = drainControlledPipes(&multi_reader, io, options);
-    const term = reapChild(&child, io, hooks) catch |err| {
-        child_owned = false;
-        return .{ .failed = .{ .wait = err } };
-    };
-    child_owned = false;
-
-    if (terminate_error) |err| return .{ .failed = .{ .terminate = err } };
-    if (observer_error) |err| return .{ .failed = .{ .wait = err } };
-    if (stopped) |terminal| return switch (terminal) {
-        .canceled => .{ .canceled = .started },
-        .timed_out => .{ .timed_out = .started },
-    };
-    if (capture_error) |err| return .{ .failed = .{ .capture = err } };
-    if (drain_error) |err| return .{ .failed = .{ .capture = err } };
-    if (stdin_start_error) |err| return .{ .failed = .{ .stdin_start = err } };
-    if (stdin_error) |err| return .{ .failed = .{ .stdin = err } };
-    if (!leader_ready) return .{ .failed = .{ .wait = error.ChildNotObserved } };
-    return finishControlledCapture(allocator, &multi_reader, capture_mode, term);
+    return runControlled(allocator, io, options, .{
+        .control = control,
+        .mode = capture_mode,
+        .pump = true,
+        .hooks = hooks,
+    });
 }
 
-/// Existing capture-only controlled entry. Callers that need bounded stdin use
-/// the separate controlled-stdin entry above.
 pub fn runCapturedControlled(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -1133,18 +1091,36 @@ fn runCapturedControlledInternal(
     control: ProcessControl,
     hooks: ControlledTestHooks,
 ) ControlledResult {
+    return runControlled(allocator, io, options, .{
+        .control = control,
+        .mode = capture_mode,
+        .limits = .coalesced,
+        .hooks = hooks,
+    });
+}
+
+const CapturePolicy = struct {
+    control: ProcessControl,
+    mode: CaptureMode = .ordinary,
+    pump: bool = false,
+    limits: LimitClassification = .distinct,
+    hooks: ControlledTestHooks = .{},
+};
+
+fn runControlled(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    options: Options,
+    policy: CapturePolicy,
+) ControlledResult {
     if (options.argv.len == 0) return .{ .failed = .empty_argv };
     if (comptime !supportsControlledProcessGroups()) {
         return .{ .failed = .unsupported_process_control };
     }
 
-    const previous_cancel_protection = io.swapCancelProtection(.blocked);
-    defer _ = io.swapCancelProtection(previous_cancel_protection);
-
-    if (pollControl(io, control)) |terminal| return switch (terminal) {
-        .canceled => .{ .canceled = .not_started },
-        .timed_out => .{ .timed_out = .not_started },
-    };
+    const protection = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(protection);
+    if (pollOwner(io, policy.control)) |stop| return stop.result(.not_started);
 
     var child = std.process.spawn(io, .{
         .argv = options.argv,
@@ -1155,100 +1131,192 @@ fn runCapturedControlledInternal(
         .stderr = .pipe,
         .pgid = 0,
     }) catch |err| return .{ .failed = .{ .spawn = err } };
-    const pid = child.id.?;
-    var child_owned = true;
-    defer if (child_owned) child.kill(io);
 
-    child.stdin.?.close(io);
+    var zeroizing: ZeroizingAllocator = .{ .child = allocator };
+    const capture_allocator = switch (policy.mode) {
+        .ordinary => allocator,
+        .sensitive => zeroizing.allocator(),
+    };
+    var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
+    var reader: std.Io.File.MultiReader = undefined;
+    const files = [_]std.Io.File{ child.stdout.?, child.stderr.? };
+    reader.init(capture_allocator, io, buffer.toStreams(), &files);
+    defer reader.deinit();
+
+    const input = child.stdin.?;
+    var writer: ?std.Io.Future(?anyerror) = null;
+    if (policy.pump and options.stdin.len > 0) {
+        writer = io.concurrent(pumpStdin, .{ input, io, options.stdin }) catch |err| {
+            // Keep the input open through termination: an admission failure
+            // must not deliver a successful empty document to the command.
+            if (terminateGroupAndReap(&child, io, child.id.?, policy.hooks)) |failure| {
+                return .{ .failed = failure };
+            }
+            return .{ .failed = .{ .stdin_start = err } };
+        };
+    } else input.close(io);
     child.stdin = null;
 
-    var zeroizing_allocator: ZeroizingAllocator = .{ .child = allocator };
-    const capture_allocator = switch (capture_mode) {
-        .ordinary => allocator,
-        .sensitive => zeroizing_allocator.allocator(),
-    };
+    return finishCommand(allocator, io, &child, &reader, options, policy, &writer);
+}
 
-    var multi_reader_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
-    var multi_reader: std.Io.File.MultiReader = undefined;
-    multi_reader.init(capture_allocator, io, multi_reader_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
-    var multi_reader_active = true;
-    defer if (multi_reader_active) multi_reader.deinit();
+const Observation = union(enum) {
+    pipes_closed,
+    leader_ready,
+    stopped: ControlTerminal,
+    failed: ControlledFailure,
+};
 
-    var capture_error: ?anyerror = null;
-    var stopped: ?ControlTerminal = null;
-    capture: while (true) {
-        multi_reader.checkAnyError() catch |err| {
-            capture_error = err;
-            break :capture;
+fn observeOutput(
+    io: std.Io,
+    pid: std.posix.pid_t,
+    reader: *std.Io.File.MultiReader,
+    options: Options,
+    policy: CapturePolicy,
+) Observation {
+    const control = policy.control;
+    reader.checkAnyError() catch |err| return .{ .failed = .{ .capture = err } };
+    while (true) {
+        if (policy.pump) {
+            const exited = childExitedWithoutReaping(pid) catch |err|
+                return .{ .failed = .{ .wait = err } };
+            if (exited) return .leader_ready;
+        }
+        const timeout = if (policy.pump)
+            controlledPollTimeout(io, control)
+        else
+            captureTimeout(io, control);
+        var eof = false;
+        reader.fill(64, timeout) catch |err| switch (err) {
+            error.Timeout => {},
+            error.EndOfStream => eof = true,
+            else => return .{ .failed = .{ .capture = err } },
         };
-        multi_reader.fill(64, captureTimeout(io, control)) catch |err| switch (err) {
-            error.Timeout => {
-                if (pollControl(io, control)) |terminal| {
-                    stopped = terminal;
-                    break :capture;
-                }
-                continue :capture;
-            },
-            error.EndOfStream => break :capture,
-            else => |fill_error| {
-                capture_error = fill_error;
-                break :capture;
-            },
-        };
-        multi_reader.checkAnyError() catch |err| {
-            capture_error = err;
-            break :capture;
-        };
+        reader.checkAnyError() catch |err| return .{ .failed = .{ .capture = err } };
+        if (controlledLimitError(reader, options)) |err| {
+            const overflow = if (policy.limits == .distinct) err else error.StreamTooLong;
+            return .{ .failed = .{ .capture = overflow } };
+        }
+        if (eof) {
+            if (policy.pump or control.task_cancellation) return waitAfterEof(io, pid, policy);
+            return .pipes_closed;
+        }
+        if (pollOwner(io, control)) |stop| {
+            // Remote capture includes EOF: a helper can still own the output
+            // after the Git leader exits. Do not report a stopped fetch as OK.
+            if (!policy.pump and !control.task_cancellation) return .{ .stopped = stop };
+            return arbitrateStop(pid, stop);
+        }
+    }
+}
 
-        const stdout_reader = multi_reader.reader(0);
-        const stderr_reader = multi_reader.reader(1);
-        if (options.stdout_limit.toInt()) |limit| {
-            if (stdout_reader.buffered().len > limit) {
-                capture_error = error.StreamTooLong;
-                break :capture;
+// The caller owns the task cancellation signal. A watcher's Io cancellation
+// belongs to that watcher, so local commands wait on the owner after EOF.
+fn waitAfterEof(io: std.Io, pid: std.posix.pid_t, policy: CapturePolicy) Observation {
+    while (true) {
+        const exited = childExitedWithoutReaping(pid) catch |err|
+            return .{ .failed = .{ .wait = err } };
+        if (exited) return if (policy.pump) .leader_ready else .pipes_closed;
+        if (pollOwner(io, policy.control)) |stop| return arbitrateStop(pid, stop);
+        io.sleep(.fromMilliseconds(1), .awake) catch unreachable;
+    }
+}
+
+fn arbitrateStop(pid: std.posix.pid_t, stop: ControlTerminal) Observation {
+    // An already observable exit wins, even if a descendant holds the pipes.
+    const exited = childExitedWithoutReaping(pid) catch |err|
+        return .{ .failed = .{ .wait = err } };
+    return if (exited) .leader_ready else .{ .stopped = stop };
+}
+
+fn finishCommand(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    child: *std.process.Child,
+    reader: *std.Io.File.MultiReader,
+    options: Options,
+    policy: CapturePolicy,
+    writer: *?std.Io.Future(?anyerror),
+) ControlledResult {
+    const hooks = policy.hooks;
+    const pid = child.id.?;
+    const outcome = observeOutput(io, pid, reader, options, policy);
+    switch (outcome) {
+        .failed, .stopped => {
+            reader.batch.cancel(io);
+            // Stopping the writer closes stdin. Never deliver a truncated
+            // request as EOF to a live command before signaling its group.
+            const terminate_error = terminateGroup(child, io, pid, hooks);
+            if (writer.*) |*future| _ = future.cancel(io);
+            if (reapTerminatedChild(child, io, hooks, terminate_error)) |problem| {
+                return .{ .failed = problem };
             }
-        }
-        if (options.stderr_limit.toInt()) |limit| {
-            if (stderr_reader.buffered().len > limit) {
-                capture_error = error.StreamTooLong;
-                break :capture;
-            }
-        }
-        if (pollControl(io, control)) |terminal| {
-            stopped = terminal;
-            break :capture;
-        }
-    }
-
-    if (capture_error == null and stopped == null) {
-        multi_reader.checkAnyError() catch |err| {
-            capture_error = err;
-        };
-    }
-
-    if (capture_error != null or stopped != null) {
-        multi_reader.deinit();
-        multi_reader_active = false;
-        const cleanup_failure = terminateGroupAndReap(&child, io, pid, hooks);
-        child_owned = false;
-        if (cleanup_failure) |failure| return .{ .failed = failure };
-        if (capture_error) |err| return .{ .failed = .{ .capture = err } };
-        return switch (stopped.?) {
-            .canceled => .{ .canceled = .started },
-            .timed_out => .{ .timed_out = .started },
-        };
-    }
-
-    const wait_result = waitForControlledChild(&child, io, pid, control, hooks);
-    child_owned = false;
-    return switch (wait_result) {
-        .completed => |term| finishControlledCapture(allocator, &multi_reader, capture_mode, term),
-        .stopped => |terminal| switch (terminal) {
-            .canceled => .{ .canceled = .started },
-            .timed_out => .{ .timed_out = .started },
+            return switch (outcome) {
+                .failed => |failure| .{ .failed = failure },
+                .stopped => |stop| stop.result(.started),
+                else => unreachable,
+            };
         },
-        .failed => |failure| .{ .failed = failure },
-    };
+        .pipes_closed => {
+            std.debug.assert(writer.* == null);
+            // The local owner has already observed exit using WNOWAIT.
+            const control: ProcessControl = if (policy.control.task_cancellation)
+                .{}
+            else
+                policy.control;
+            const wait = waitForControlledChild(child, io, pid, control, hooks);
+            return switch (wait) {
+                .completed => |term| finishControlledCapture(allocator, reader, policy.mode, term),
+                .stopped => |stop| stop.result(.started),
+                .failed => |failure| .{ .failed = failure },
+            };
+        },
+        .leader_ready => {},
+    }
+
+    return finishExitedLeader(allocator, io, child, reader, options, policy, writer);
+}
+
+fn finishExitedLeader(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    child: *std.process.Child,
+    reader: *std.Io.File.MultiReader,
+    options: Options,
+    policy: CapturePolicy,
+    writer: *?std.Io.Future(?anyerror),
+) ControlledResult {
+    const hooks = policy.hooks;
+    const pid = child.id.?;
+    recordChildExitObserved(hooks);
+    // A descendant may still hold the read end of stdin. Close that path
+    // before joining the writer, without canceling a genuine write failure.
+    if (!(groupTerminal(io, pid, hooks) catch false)) {
+        if (terminateGroup(child, io, pid, hooks)) |err| {
+            reader.batch.cancel(io);
+            if (writer.*) |*future| _ = future.cancel(io);
+            return .{ .failed = reapTerminatedChild(child, io, hooks, err).? };
+        }
+    }
+    const write_error = if (writer.*) |*future| future.await(io) else null;
+    const drain_error = drainControlledPipes(reader, io, options);
+    if (drain_error != null) reader.batch.cancel(io);
+    const term = reapChild(child, io, hooks) catch |err| return .{ .failed = .{ .wait = err } };
+    if (drain_error) |err| {
+        if (policy.limits == .coalesced and
+            (err == error.StdoutLimitExceeded or err == error.StderrLimitExceeded))
+        {
+            return .{ .failed = .{ .capture = error.StreamTooLong } };
+        }
+        return .{ .failed = .{ .capture = err } };
+    }
+    const result = finishControlledCapture(allocator, reader, policy.mode, term);
+    if (write_error) |err| {
+        if (result == .completed) {
+            return .{ .stdin_failed = .{ .err = err, .result = result.completed } };
+        }
+    }
+    return result;
 }
 
 const TestWatchResult = union(enum) {
@@ -1899,15 +1967,19 @@ test "process group macOS snapshots require complete terminal membership" {
         member.kp_eproc.e_pgid = 541;
         member.kp_proc.p_stat = c.SZOMB;
     }
-    // P_WEXIT is already terminal even before waitid can observe completion.
+    // P_WEXIT permits EPERM, but does not prove the group has stopped.
     Fake.members[1].kp_proc.p_stat = c.SRUN;
     Fake.members[1].kp_proc.p_flag = c.P_WEXIT;
+    const snapshot = darwinGroupState(541, std.testing.allocator, &Fake.query);
+    try std.testing.expectEqual(GroupState.exiting, snapshot.?);
     try std.testing.expect(darwinProcessGroupExiting(541, std.testing.allocator, &Fake.query));
     Fake.members[1].kp_proc.p_flag = 0;
     try std.testing.expect(!darwinProcessGroupExiting(541, std.testing.allocator, &Fake.query));
     Fake.members[1].kp_proc.p_flag = c.P_SYSTEM;
     try std.testing.expect(!darwinProcessGroupExiting(541, std.testing.allocator, &Fake.query));
     Fake.members[1].kp_proc.p_stat = c.SZOMB;
+    const stopped = darwinGroupState(541, std.testing.allocator, &Fake.query);
+    try std.testing.expectEqual(GroupState.terminal, stopped.?);
     Fake.members[1].kp_proc.p_pid = 0;
     try std.testing.expect(!darwinProcessGroupExiting(541, std.testing.allocator, &Fake.query));
     Fake.members[1].kp_proc.p_pid = 542;
@@ -2257,6 +2329,47 @@ test "controlled stdin drains bidirectional IO and retains the primary capture f
     }
 }
 
+// Inspect the original descendant as soon as the runner returns. A zombie
+// can wait for its parent, but none of its threads may still be running.
+fn expectDescendantStopped(dir: std.Io.Dir, io: std.Io) !void {
+    const pid = try readTestPid(dir, io, "descendant.pid");
+    if (builtin.os.tag != .linux) return expectProcessGone(io, pid);
+
+    const proc = try std.Io.Dir.openDirAbsolute(io, "/proc", .{});
+    defer proc.close(io);
+    var buf: [1024]u8 = undefined;
+    const current = try @import("linux_group.zig").readStat(proc, pid, &buf) orelse return;
+    var saved: [1024]u8 = undefined;
+    const original = try dir.readFile(io, "descendant.stat", &saved);
+    if (!std.mem.eql(u8, try testStatField(original, 22), try testStatField(current, 22))) return;
+    const state = try testStatField(current, 3);
+    try std.testing.expect(std.mem.eql(u8, state, "Z") or std.mem.eql(u8, state, "X"));
+    try std.testing.expectEqualStrings("1", try testStatField(current, 20));
+}
+
+fn testStatField(stat: []const u8, field: usize) ![]const u8 {
+    std.debug.assert(field >= 3);
+    const end = std.mem.lastIndexOfScalar(u8, stat, ')') orelse return error.BadStat;
+    var it = std.mem.tokenizeScalar(u8, stat[end + 1 ..], ' ');
+    for (3..field) |_| _ = it.next() orelse return error.BadStat;
+    return it.next() orelse error.BadStat;
+}
+
+const held_descendant =
+    \\sh -c '
+    \\    trap "" TERM HUP
+    \\    if [ -r /proc/$$/stat ]; then cat /proc/$$/stat > descendant.stat; fi
+    \\    printf "%s" "$$" > descendant.pid
+    \\    exec sleep 6
+    \\' &
+    \\i=0
+    \\while [ ! -s descendant.pid ]; do
+    \\    i=$((i + 1))
+    \\    [ "$i" -lt 100 ] || exit 1
+    \\    sleep 0.01
+    \\done
+;
+
 test "controlled stdin empties background process groups before one final reap" {
     try requireControlledProcessTest();
     const allocator = std.testing.allocator;
@@ -2264,20 +2377,7 @@ test "controlled stdin empties background process groups before one final reap" 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var audit: ControlledLifecycleAudit = .{};
-    const argv = [_][]const u8{
-        "/bin/sh",
-        "-c",
-        \\sh -c 'trap "" TERM; printf "%s" "$$" > descendant.pid; while :; do sleep 1; done' &
-        \\i=0
-        \\while [ ! -s descendant.pid ]; do
-        \\    i=$((i + 1))
-        \\    [ "$i" -lt 100 ] || exit 1
-        \\    sleep 0.01
-        \\done
-        \\printf ok
-        \\exit 0
-        ,
-    };
+    const argv = [_][]const u8{ "/bin/sh", "-c", held_descendant ++ "\nprintf ok" };
     var result = runWithStdinControlledInternal(allocator, io, .{
         .argv = &argv,
         .cwd = .{ .dir = tmp.dir },
@@ -2297,7 +2397,7 @@ test "controlled stdin empties background process groups before one final reap" 
         else => return error.ExpectedControlledCompletion,
     };
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
-    try expectProcessGone(io, try readTestPid(tmp.dir, io, "descendant.pid"));
+    try expectDescendantStopped(tmp.dir, io);
     try std.testing.expectEqual(@as(usize, 1), audit.wait_calls);
     try std.testing.expectEqual(@as(usize, 1), audit.reaps);
     try std.testing.expectEqual(@as(usize, 0), audit.signal_attempts_after_reap);
@@ -2337,4 +2437,176 @@ test "controlled stdin cancel and timeout kill TERM-ignoring groups" {
     defer canceled.deinit(allocator);
     try std.testing.expect(canceled == .canceled);
     try std.testing.expectEqual(SpawnPhase.not_started, canceled.canceled);
+}
+
+test "controlled local stdin needs neither a termination signal nor grace on completion" {
+    try requireControlledProcessTest();
+    var audit: ControlledLifecycleAudit = .{};
+    var result = runControlled(std.testing.allocator, std.testing.io, .{
+        .argv = &.{"cat"},
+        .stdin = "read until eof",
+        .stdout_limit = .limited(64),
+        .stderr_limit = .limited(64),
+    }, .{
+        .control = .{ .task_cancellation = true },
+        .pump = true,
+        .hooks = .{ .lifecycle_audit = &audit },
+    });
+    defer result.deinit(std.testing.allocator);
+    try std.testing.expect(result == .completed);
+    try std.testing.expectEqualStrings("read until eof", result.completed.ordinary.stdout);
+    try std.testing.expectEqual(0, audit.signal_attempts);
+    try std.testing.expectEqual(1, audit.reaps);
+}
+
+test "controlled stdin early close keeps diagnostics even with a zero exit" {
+    try requireControlledProcessTest();
+    const allocator = std.testing.allocator;
+    const payload = try allocator.alloc(u8, 512 * 1024);
+    defer allocator.free(payload);
+    @memset(payload, 'x');
+    for ([_]u8{ 0, 7 }) |code| {
+        const argv = [_][]const u8{
+            "/bin/sh", "-c",                        "exec 0<&-; printf message >&2; exit $1",
+            "test",    if (code == 0) "0" else "7",
+        };
+        var result = runLocal(allocator, std.testing.io, .{
+            .argv = &argv,
+            .stdin = payload,
+            .stdout_limit = .limited(64),
+            .stderr_limit = .limited(64),
+        }, null);
+        defer result.deinit(allocator);
+        try std.testing.expect(result == .stdin_failed);
+        const evidence = result.stdin_failed;
+        try std.testing.expect(evidence.err != error.Canceled);
+        try std.testing.expectEqualStrings("message", evidence.result.ordinary.stderr);
+        try std.testing.expectEqual(code, evidence.result.ordinary.term.exited);
+    }
+}
+
+test "process group unconfirmed termination fails closed and still reaps the leader" {
+    try requireControlledProcessTest();
+    const io = std.testing.io;
+    var audit: ControlledLifecycleAudit = .{};
+    var result = runCapturedControlledInternal(std.testing.allocator, io, .{
+        .argv = &.{ "/bin/sh", "-c", "exec sleep 6" },
+        .stdout_limit = .limited(64),
+        .stderr_limit = .limited(64),
+    }, .ordinary, .{ .deadline = .fromNow(io, .{
+        .raw = .fromMilliseconds(80),
+        .clock = .awake,
+    }) }, .{
+        .terminate_grace = .fromMilliseconds(5),
+        .lifecycle_audit = &audit,
+        .fail_group_observation = true,
+    });
+    defer result.deinit(std.testing.allocator);
+    try std.testing.expect(result == .failed and result.failed == .terminate);
+    try std.testing.expectEqual(error.GroupTerminationUnconfirmed, result.failed.terminate);
+    try std.testing.expectEqual(1, audit.wait_calls);
+    try std.testing.expectEqual(1, audit.reaps);
+    try std.testing.expectEqual(0, audit.signal_attempts_after_reap);
+}
+
+fn exerciseOwnerCancellation(io: std.Io, options: Options) !void {
+    const allocator = std.testing.allocator;
+    var result = runControlled(allocator, io, options, .{
+        .control = .{ .task_cancellation = true },
+        .pump = options.stdin.len != 0,
+        .hooks = .{ .terminate_grace = .fromMilliseconds(5) },
+    });
+    defer result.deinit(allocator);
+    try std.testing.expect(result == .canceled and result.canceled == .started);
+    var next = runLocal(allocator, io, .{ .argv = &.{"true"} }, null);
+    defer next.deinit(allocator);
+    try std.testing.expect(next == .canceled and next.canceled == .not_started);
+    try std.testing.expectError(error.Canceled, io.checkCancel());
+}
+
+fn checkOwnerCancellation(io: std.Io, script: []const u8, input: []const u8) !void {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const argv = [_][]const u8{ "/bin/sh", "-c", script };
+    var future = try io.concurrent(exerciseOwnerCancellation, .{ io, Options{
+        .argv = &argv,
+        .cwd = .{ .dir = tmp.dir },
+        .stdin = input,
+        .stdout_limit = .limited(64),
+        .stderr_limit = .limited(64),
+    } });
+    errdefer _ = future.cancel(io) catch {};
+    // A bounded fixture keeps a lost stop signal from hanging the test.
+    for (0..500) |_| {
+        tmp.dir.access(io, "ready", .{}) catch |err| switch (err) {
+            error.FileNotFound => {
+                try io.sleep(.fromMilliseconds(2), .awake);
+                continue;
+            },
+            else => return err,
+        };
+        break;
+    } else return error.ChildNotReady;
+    try future.cancel(io);
+    try expectDescendantStopped(tmp.dir, io);
+    const pid = try readTestPid(tmp.dir, io, "ready");
+    try std.testing.expect(!try processExists(pid));
+}
+
+test "process cancel reaches the owner in capture, after EOF and during a blocked write" {
+    try requireControlledProcessTest();
+    const fixture = "trap '' TERM HUP; " ++ held_descendant ++
+        "\nprintf %s $$ > ready; exec sleep 6";
+    const io = std.testing.io;
+    try checkOwnerCancellation(io, fixture, "");
+    try checkOwnerCancellation(io, "exec 1>&- 2>&-; " ++ fixture, "");
+    const payload = try std.testing.allocator.alloc(u8, 512 * 1024);
+    defer std.testing.allocator.free(payload);
+    @memset(payload, 'x');
+    try checkOwnerCancellation(io, fixture, payload);
+}
+
+test "process group capture retains remote cancellation until the pipes close" {
+    try requireControlledProcessTest();
+    const io = std.testing.io;
+    var canceled: std.atomic.Value(u64) = .init(0);
+    const options: Options = .{
+        .argv = &.{ "/bin/sh", "-c", "sleep 6 & exit 0" },
+        .stdout_limit = .limited(64),
+        .stderr_limit = .limited(64),
+    };
+    for ([_]bool{ false, true }) |manual| {
+        const deadline = std.Io.Clock.Timestamp.fromNow(io, .{
+            .raw = .fromMilliseconds(if (manual) 3000 else 150),
+            .clock = .awake,
+        });
+        const control: ProcessControl = .{
+            .deadline = deadline,
+            .cancellation = if (manual) .{
+                .canceled_generation = &canceled,
+                .generation = 7,
+            } else null,
+        };
+        var request = if (manual)
+            try io.concurrent(cancellationAfter, .{ io, &canceled, 7 })
+        else
+            null;
+        defer if (request) |*future| {
+            _ = future.cancel(io) catch {};
+        };
+        var result = runCapturedControlledInternal(
+            std.testing.allocator,
+            io,
+            options,
+            .sensitive,
+            control,
+            .{ .terminate_grace = .fromMilliseconds(10) },
+        );
+        defer result.deinit(std.testing.allocator);
+        if (manual) {
+            try std.testing.expect(result == .canceled and result.canceled == .started);
+        } else {
+            try std.testing.expect(result == .timed_out and result.timed_out == .started);
+        }
+    }
 }

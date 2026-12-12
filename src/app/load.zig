@@ -1828,20 +1828,72 @@ pub fn runCompareLoad(
     };
     defer selected.deinit(allocator);
 
-    var head_name = git_compare.readHeadName(allocator, io, context) catch |err|
-        return compareLoadError(allocator, "Compare head display failed", err);
-    defer head_name.deinit(allocator);
-    if (head_name == .failed) return .{ .failed_static = "Compare head display failed" };
+    return loadSelectedCompare(allocator, io, context, selected, null);
+}
 
-    const target_result = commit_diff.resolveTarget(allocator, io, context, .{
-        .base = selected.full_ref,
-        .head = "HEAD",
-    }) catch |err| return compareLoadError(allocator, "Compare target resolution failed", err);
-    const committed_target = switch (target_result) {
-        .target => |resolved| resolved,
-        .failure => |failure| return translateTargetResolutionFailure(allocator, failure, selected),
-    };
+// A compile-time hook makes a checkout reproducible between observing and
+// resolving HEAD without relying on sleeps or the speed of a Git subprocess.
+fn loadSelectedCompare(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    context: git_command.DirectoryContext,
+    selected: git_compare.CompareTarget,
+    comptime after_read: ?*const fn (std.Io, std.Io.Dir, usize) anyerror!void,
+) CompareLoadTaskResult {
+    // Retry a concurrent checkout once. A busy repository must not keep the task alive.
+    for (0..2) |attempt| {
+        var head = git_compare.readHeadRef(allocator, io, context) catch |err|
+            return compareLoadError(allocator, "Compare HEAD lookup failed", err);
+        defer head.deinit(allocator);
+        if (head == .failed) return .{ .failed_static = "Compare HEAD lookup failed" };
+        if (after_read) |hook| {
+            comptime std.debug.assert(builtin.is_test);
+            hook(io, context.cwd, attempt) catch |err|
+                return compareLoadError(allocator, "Test checkout failed", err);
+        }
 
+        const result = commit_diff.resolveTarget(allocator, io, context, .{
+            .base = selected.full_ref,
+            .head = "HEAD",
+        }) catch |err| return compareLoadError(allocator, "Compare target resolution failed", err);
+        const target = switch (result) {
+            .target => |resolved| resolved,
+            .failure => |failure| {
+                return translateTargetResolutionFailure(allocator, failure, selected);
+            },
+        };
+        const check = git_compare.checkHead(
+            allocator,
+            io,
+            context,
+            head.full_ref,
+            selected.full_ref,
+            target,
+        ) catch |err| return compareLoadError(allocator, "Compare HEAD check failed", err);
+        switch (check) {
+            .changed => continue,
+            .failed => return .{ .failed_static = "Compare HEAD check failed" },
+            .matches => return materializeCompare(
+                allocator,
+                io,
+                context,
+                selected,
+                head.displayName(),
+                target,
+            ),
+        }
+    }
+    return .{ .failed_static = "HEAD changed during loading. Refresh Compare." };
+}
+
+fn materializeCompare(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    context: git_command.DirectoryContext,
+    selected: git_compare.CompareTarget,
+    head_name: ?[]const u8,
+    committed_target: commit_diff.Target,
+) CompareLoadTaskResult {
     const ahead_result = commit_diff.computeAhead(allocator, io, context, committed_target) catch |err|
         return compareLoadError(allocator, "Compare ahead count failed", err);
     const ahead_count_u64 = switch (ahead_result) {
@@ -1876,7 +1928,7 @@ pub fn runCompareLoad(
         return .{ .failed_static = "Compare load failed: OutOfMemory" };
     var display_name_owned = true;
     defer if (display_name_owned) allocator.free(display_name);
-    const head_display = if (head_name.name) |name|
+    const head_display = if (head_name) |name|
         allocator.dupe(u8, name) catch return .{ .failed_static = "Compare load failed: OutOfMemory" }
     else
         std.fmt.allocPrint(allocator, "HEAD@{s}", .{committed_target.head_oid.short()}) catch
@@ -3654,6 +3706,116 @@ test "runCompareLoad returns an atomic validated basis and diff bundle" {
         },
         else => return error.ExpectedCompareLoad,
     }
+}
+
+fn commitCompareFile(io: std.Io, cwd: std.Io.Dir, name: []const u8, text: []const u8) !void {
+    try cwd.writeFile(io, .{ .sub_path = name, .data = text });
+    try runTestGit(io, &.{ "git", "add", "--", name }, cwd);
+    try runTestGit(io, &.{
+        "git",    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-m", name,
+    }, cwd);
+}
+
+test "runCompareLoad rejects a branch switch between reading the label and pinning HEAD" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = try git_command.LocalGitEnvironment.initFromParent(allocator, null);
+    defer env.deinit();
+    const context: git_command.DirectoryContext = .{ .cwd = tmp.dir, .environment = &env };
+    try runTestGit(io, &.{ "git", "init", "--initial-branch=main" }, tmp.dir);
+    try commitCompareFile(io, tmp.dir, "unit", "base\n");
+    try runTestGit(io, &.{ "git", "switch", "-c", "topicB" }, tmp.dir);
+    try commitCompareFile(io, tmp.dir, "unit", "changes topicB\n");
+    try commitCompareFile(io, tmp.dir, "second", "only B\n");
+    try runTestGit(io, &.{ "git", "switch", "-c", "topicA", "main" }, tmp.dir);
+    try commitCompareFile(io, tmp.dir, "unit", "changes topicA\n");
+
+    var before = runCompareLoad(tmp.dir, null, &env, allocator, io);
+    defer before.deinit(allocator);
+    try expectCompareSnapshot(before, "topicA", 1, "+changes topicA");
+    var base = try git_compare.selectDefaultTarget(allocator, io, context);
+    defer base.deinit(allocator);
+    const Checkout = struct {
+        fn once(io_: std.Io, dir: std.Io.Dir, attempt: usize) !void {
+            if (attempt == 0) try runTestGit(io_, &.{ "git", "switch", "topicB" }, dir);
+        }
+
+        fn toggle(io_: std.Io, dir: std.Io.Dir, attempt: usize) !void {
+            if (attempt == 0) {
+                try runTestGit(io_, &.{ "git", "switch", "--detach", "HEAD" }, dir);
+            } else {
+                try runTestGit(io_, &.{ "git", "switch", "topicB" }, dir);
+            }
+        }
+    };
+    var after = loadSelectedCompare(allocator, io, context, base.target, Checkout.once);
+    defer after.deinit(allocator);
+    try expectCompareSnapshot(after, "topicB", 2, "+changes topicB");
+    const a = before.loaded.basis.target;
+    const b = after.loaded.basis.target;
+    try std.testing.expect(a.base_oid.eql(&b.base_oid));
+    try std.testing.expect(!a.head_oid.eql(&b.head_oid));
+
+    // Detaching and reattaching can change the label without moving the OID.
+    var busy = loadSelectedCompare(allocator, io, context, base.target, Checkout.toggle);
+    defer busy.deinit(allocator);
+    try std.testing.expect(busy == .failed_static);
+    try std.testing.expectEqualStrings(
+        "HEAD changed during loading. Refresh Compare.",
+        busy.failed_static,
+    );
+
+    const ref = "refs/heads/topicB";
+    const self_diff = try git_compare.checkHead(allocator, io, context, ref, ref, b);
+    try std.testing.expect(self_diff == .changed);
+    try commitCompareFile(io, tmp.dir, "third", "later\n");
+    try expectCompareSnapshot(after, "topicB", 2, "+changes topicB");
+    const check = try git_compare.checkHead(allocator, io, context, ref, base.target.full_ref, b);
+    try std.testing.expect(check == .changed);
+    var refreshed = runCompareLoad(tmp.dir, null, &env, allocator, io);
+    defer refreshed.deinit(allocator);
+    try expectCompareSnapshot(refreshed, "topicB", 3, "+later");
+    try std.testing.expect(!b.head_oid.eql(&refreshed.loaded.basis.target.head_oid));
+}
+
+fn expectCompareSnapshot(
+    result: CompareLoadTaskResult,
+    label: []const u8,
+    count: usize,
+    line: []const u8,
+) !void {
+    try std.testing.expect(result == .loaded);
+    const basis = result.loaded.basis;
+    try std.testing.expectEqualStrings("refs/heads/main", basis.base.full_ref);
+    try std.testing.expect(basis.target.base_oid.eql(&basis.target.diff_base_oid));
+    try std.testing.expectEqualStrings(label, basis.head_display);
+    try std.testing.expectEqual(count, basis.ahead_count);
+    const loaded = result.loaded.diff.loaded.loaded;
+    try std.testing.expectEqual(count, loaded.document.files.len);
+    try std.testing.expect(std.mem.indexOf(u8, loaded.text, line) != null);
+}
+
+test "runCompareLoad accepts a local branch named like a remote tracking ref" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = try git_command.LocalGitEnvironment.initFromParent(allocator, null);
+    defer env.deinit();
+    try runTestGit(io, &.{ "git", "init", "--initial-branch=main" }, tmp.dir);
+    try commitCompareFile(io, tmp.dir, "unit", "base\n");
+    try runTestGit(io, &.{ "git", "update-ref", "refs/remotes/origin/main", "main" }, tmp.dir);
+    try runTestGit(io, &.{ "git", "switch", "-c", "origin/main" }, tmp.dir);
+    try commitCompareFile(io, tmp.dir, "unit", "local branch\n");
+
+    var result = runCompareLoad(tmp.dir, null, &env, allocator, io);
+    defer result.deinit(allocator);
+    try expectCompareSnapshot(result, "origin/main", 1, "+local branch");
 }
 
 test "runCompareLoad clean committed projection preserves text binary add delete and rename model" {

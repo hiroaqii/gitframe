@@ -101,6 +101,8 @@ pub const SelectionRequest = struct {
 
 pub const SelectionResult = struct {
     operation: operations.OperationResult,
+    /// A later read can stop after the command has already returned a result.
+    inspection_stop: ?operations.Stop = null,
     /// Apply returns a catalog on selector drift; drop always attempts a fresh read.
     refreshed_catalog: ?ListResult = null,
 
@@ -113,10 +115,14 @@ pub const SelectionResult = struct {
 
 pub fn performSelection(allocator: std.mem.Allocator, io: std.Io, context: command.DirectoryContext, request: SelectionRequest) SelectionResult {
     var result = executeSelection(allocator, io, context, request) catch |err|
-        SelectionResult{ .operation = .{ .failed_static = @errorName(err) } };
-    if (request.action == .drop) {
+        SelectionResult{ .operation = .fromError(err) };
+    if (request.action == .drop and result.operation != .stopped) {
         if (result.refreshed_catalog) |*catalog| catalog.deinit(allocator);
-        result.refreshed_catalog = list(allocator, io, context) catch |err| .{ .failed_static = @errorName(err) };
+        result.refreshed_catalog = list(allocator, io, context) catch |err| blk: {
+            result.inspection_stop = operations.Stop.fromError(err);
+            if (result.inspection_stop != null) break :blk null;
+            break :blk ListResult{ .failed_static = @errorName(err) };
+        };
     }
     return result;
 }
@@ -138,7 +144,7 @@ fn executeSelection(allocator: std.mem.Allocator, io: std.Io, context: command.D
         return .{ .operation = .{ .failed_static = "Selected stash changed; list reloaded. Select again." }, .refreshed_catalog = .{ .loaded = refreshed } };
     }
     // Apply uses immutable identity. Drop accepts the external race between this check and Git.
-    const result = try command.runCaptured(allocator, io, context, .{
+    const result = try command.runCaptured(allocator, io, context.forUpdate(), .{
         .argv = if (request.action == .apply)
             &.{ "git", "-c", "stash.index=false", "stash", "apply", request.stash_oid }
         else
@@ -171,6 +177,8 @@ pub const CreateRequest = struct {
 
 pub const CreateResult = struct {
     operation: operations.OperationResult,
+    /// A later read can stop after the command has already returned a result.
+    inspection_stop: ?operations.Stop = null,
     /// Independent of command success: Git can save a stash before failing to clean up.
     saved_oid: ?[]u8 = null,
 
@@ -213,8 +221,12 @@ pub fn create(allocator: std.mem.Allocator, io: std.Io, context: command.Directo
     defer if (before) |oid| allocator.free(oid);
     var result = CreateResult{ .operation = push(allocator, io, context, request) };
     errdefer result.deinit(allocator);
-    // Always inspect after push, including runner and Git failures. Never roll back a save.
-    result.saved_oid = identifySave(allocator, io, context, execution_request, before) catch {
+    if (result.operation == .stopped) return result;
+    // Even a failed push can have saved a stash. A canceled follow-up read
+    // cannot change a known exit status or justify rolling back the save.
+    result.saved_oid = identifySave(allocator, io, context, execution_request, before) catch |err| {
+        result.inspection_stop = operations.Stop.fromError(err);
+        if (result.inspection_stop != null) return result;
         if (result.operation == .ok) result.operation = .{ .failed_static = "Stash command finished, but its saved stash could not be identified; inspect Stashes" };
         return result;
     };
@@ -224,15 +236,23 @@ pub fn create(allocator: std.mem.Allocator, io: std.Io, context: command.Directo
 }
 
 fn push(allocator: std.mem.Allocator, io: std.Io, context: command.DirectoryContext, request: CreateRequest) operations.OperationResult {
-    const result = command.runCaptured(allocator, io, context, .{
+    const result = command.runCaptured(allocator, io, context.forUpdate(), .{
         .argv = &.{ "git", "stash", "push", if (request.scope == .all) "--include-untracked" else "--staged", "-m", request.message },
         .stdout_limit = .limited(128 * 1024),
         .stderr_limit = .limited(256 * 1024),
-    }) catch |err| return .{ .failed_static = switch (err) {
-        error.OutOfMemory => "Stash command could not be captured: out of memory; saved state may exist",
-        error.StreamTooLong => "Stash command output exceeded its limit; saved state may exist",
-        error.SpawnFailed => "Stash command execution failed; inspect the repository",
-    } };
+    }) catch |err| return switch (err) {
+        error.OutOfMemory => .{
+            .failed_static = "Stash command could not be captured: out of memory; " ++
+                "saved state may exist",
+        },
+        error.StreamTooLong => .{
+            .failed_static = "Stash command output exceeded its limit; saved state may exist",
+        },
+        error.SpawnFailed => .{
+            .failed_static = "Stash command execution failed; inspect the repository",
+        },
+        else => operations.OperationResult.fromError(err),
+    };
     allocator.free(result.stdout);
     if (result.term == .exited and result.term.exited == 0) {
         allocator.free(result.stderr);

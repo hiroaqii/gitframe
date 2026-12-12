@@ -920,14 +920,15 @@ fn appendRefCandidate(
     };
 }
 
-const RefProbeResult = union(enum) {
+pub const RefProbeResult = union(enum) {
     absent,
     race_unresolved,
     oid: ObjectId,
     failed,
 };
 
-fn probeFullRef(
+/// Probe a specific ref without Git's short-name expansion.
+pub fn probeFullRef(
     allocator: std.mem.Allocator,
     io: std.Io,
     context: git_command.DirectoryContext,

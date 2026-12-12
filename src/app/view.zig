@@ -93,6 +93,7 @@ pub const Context = struct {
     theme: theme.Palette,
     keymap: keymap.Effective,
     action: action_lifecycle.View,
+    local_cancelable: bool = false,
     remote_cancelable: bool = false,
     remote_canceling: bool = false,
     /// Shell notifications temporarily win over the active page diagnostic.
@@ -837,28 +838,23 @@ const FooterSegments = struct {
 fn gitActionSpinnerText(app: Context, allocator: std.mem.Allocator) ?[]const u8 {
     const presentation = app.action.spinnerPresentation() orelse return null;
     const spinner = ui.Spinner.init(.{});
-    if (isRemoteActionKind(presentation.kind) and app.remote_cancelable) {
-        if (app.remote_canceling) {
-            return std.fmt.allocPrint(allocator, "{s} canceling...", .{spinner.frameAt(presentation.tick)}) catch "canceling...";
-        }
-        const remote_label = if (visibleStatus(app).len > 0)
-            visibleStatus(app)
-        else
-            pendingActionFallbackLabel(presentation.kind);
-        return std.fmt.allocPrint(allocator, "{s} {s}  Esc: cancel", .{ spinner.frameAt(presentation.tick), remote_label }) catch remote_label;
+    const remote = presentation.kind.isRemote();
+    const cancelable = if (remote) app.remote_cancelable else app.local_cancelable;
+    const canceling = if (remote) app.remote_canceling else app.action.localCanceling();
+    if (canceling) {
+        return std.fmt.allocPrint(allocator, "{s} canceling...", .{
+            spinner.frameAt(presentation.tick),
+        }) catch "canceling...";
     }
     const label = if (visibleStatus(app).len > 0)
         visibleStatus(app)
     else
         pendingActionFallbackLabel(presentation.kind);
-    return std.fmt.allocPrint(allocator, "{s} {s}", .{ spinner.frameAt(presentation.tick), label }) catch label;
-}
-
-fn isRemoteActionKind(kind: app_actions.ActionKind) bool {
-    return switch (kind) {
-        .push, .pull, .fetch => true,
-        else => false,
-    };
+    return std.fmt.allocPrint(allocator, "{s} {s}{s}", .{
+        spinner.frameAt(presentation.tick),
+        label,
+        if (cancelable) "  Esc: cancel" else "",
+    }) catch label;
 }
 
 fn visibleStatus(app: Context) []const u8 {

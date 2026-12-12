@@ -364,9 +364,34 @@ pub const View = struct {
         };
     }
 
-    pub fn captureDisplayRestore(self: View, allocator: std.mem.Allocator) !?changes_page.PendingDisplayNavigationRestore {
+    /// Keep the selected path through both source and status installation.
+    /// Manual reload clears the visible tree at launch, so its pending anchor
+    /// is the only handle on a staged file missing from the new primary diff.
+    fn takeDisplayRestore(
+        self: View,
+        allocator: std.mem.Allocator,
+        pending: *changes_page.PendingReload,
+    ) !?changes_page.PendingDisplayNavigationRestore {
         const repo_root = self.repo_root orelse return null;
-        var anchor = try self.captureAnchor(allocator) orelse return null;
+        var anchor = switch (pending.kind) {
+            .manual => blk: {
+                if (!sourceIsUnstaged(self.source)) return null;
+                const captured = pending.anchor orelse return null;
+                pending.anchor = null;
+                break :blk captured;
+            },
+            .watch, .action_result => blk: {
+                // A later explicit selection can revoke the action's target.
+                const cursor = &self.page.action_cursor;
+                if (pending.kind == .action_result and
+                    (!cursor.hasOwner() or cursor.hasRestoreAuthority()))
+                {
+                    return null;
+                }
+                break :blk try self.captureAnchor(allocator) orelse return null;
+            },
+            .initial, .repo_switch => return null,
+        };
         errdefer anchor.deinit(allocator);
         return .{
             .repo_root = try allocator.dupe(u8, repo_root),
@@ -1181,6 +1206,10 @@ pub const Controller = struct {
     }
 
     pub fn invalidateStatusSnapshot(self: Controller) void {
+        // A retry must not pair old status with a source accepted during a failed watch.
+        if (self.page.status_load.isFresh()) {
+            self.page.retained_status_source_revision = self.page.source_session_revision;
+        }
         _ = self.page.status_load.prepare(true);
         self.page.pending_initial_first_visible_selection = false;
     }
@@ -1780,18 +1809,29 @@ pub const Controller = struct {
         const deferred = self.page.deferred_source_apply orelse return false;
         if (deferred.mode != .canonical_publication or
             deferred.finished.generation != gate.source_generation) return false;
-        return switch (deferred.finished.result) {
-            .unchanged => false,
-            .empty => true,
-            .loaded => |bundle| if (gate.kind == .watch)
-                if (self.navigation.view().activeLoadedDiffConst()) |loaded|
-                    !std.mem.eql(u8, loaded.text, bundle.loaded.text)
-                else
-                    true
-            else
-                true,
-            .failed, .failed_static => false,
-        };
+        return self.sourceChangesSession(gate.kind, &deferred.finished.result);
+    }
+
+    fn sourceChangesSession(
+        self: Controller,
+        kind: changes_page.ReloadKind,
+        result: *const app_load.DiffLoadTaskResult,
+    ) bool {
+        switch (result.*) {
+            .empty => return true,
+            .unchanged, .failed, .failed_static => return false,
+            .loaded => |*bundle| {
+                const current = self.navigation.view().activeLoadedDiffConst();
+                const watch = kind == .watch;
+                const identical = watch and current != null and
+                    std.mem.eql(u8, current.?.text, bundle.loaded.text);
+                return load_state.watchReloadRebuildDecision(
+                    watch,
+                    current != null,
+                    identical,
+                ) != .skip_rebuild_identical_text;
+            },
+        }
     }
 
     fn canonicalStatusRevision(self: Controller, gate: anytype) u64 {
@@ -1864,9 +1904,8 @@ pub const Controller = struct {
         return null;
     }
 
-    /// Returns true when the accepted fingerprint recovered a previously
-    /// bannered source failure and its banner was actually cleared: even a
-    /// noop commit changes visible status state in that case.
+    /// Even unchanged input needs a frame when a watch clears a failure
+    /// banner or restores sidebar totals for a replacement source.
     fn commitCanonicalNoop(
         self: Controller,
         allocator: std.mem.Allocator,
@@ -1879,7 +1918,7 @@ pub const Controller = struct {
             self.abortCanonicalPublication(allocator, true);
             return false;
         }
-        const fingerprint = canonicalSourceFingerprint(&deferred);
+        const fingerprint = sourceFingerprint(&deferred.finished.result);
         const source_completion = self.page.action_cursor.captureCompletion(
             deferred.finished.identity.repo_epoch,
             .source,
@@ -1913,7 +1952,7 @@ pub const Controller = struct {
         var finished_gate = self.page.canonical_publication.?;
         self.page.canonical_publication = null;
         finished_gate.deinit(allocator);
-        return banner_cleared;
+        return banner_cleared or !self.page.retainedStatusMatchesSource();
     }
 
     fn commitCanonicalPrimary(
@@ -1934,7 +1973,7 @@ pub const Controller = struct {
         const expected_source_revision = self.page.source_session_revision +
             @intFromBool(source_changes);
         const expected_status_revision = self.canonicalStatusRevision(gate);
-        const fingerprint = canonicalSourceFingerprint(&deferred);
+        const fingerprint = sourceFingerprint(&deferred.finished.result);
         var final_anchor = try self.view().captureAnchor(allocator);
         defer if (final_anchor) |*anchor| anchor.deinit(allocator);
         var prepared_source = self.prepareCanonicalSource(
@@ -2875,7 +2914,10 @@ pub const Controller = struct {
                     .skip_identical => {
                         self.page.status_load.markSuccess();
                         _ = self.page.activation.finishMember(result.identity, .status, .fresh);
-                        return .{ .skip_redraw = true, .terminal_admitted = true };
+                        return .{
+                            .skip_redraw = self.page.retainedStatusMatchesSource(),
+                            .terminal_admitted = true,
+                        };
                     },
                     .replace_action_cursor,
                     .replace_pending_initial_selection,
@@ -3267,10 +3309,10 @@ pub const Controller = struct {
         self.navigation.reconcileSelectionAfterVisibleNodeChange(allocator, loaded);
     }
 
-    fn canonicalSourceFingerprint(
-        deferred: *const changes_page.DeferredSourceApply,
+    fn sourceFingerprint(
+        result: *const app_load.DiffLoadTaskResult,
     ) content_fingerprint.Fingerprint {
-        return switch (deferred.finished.result) {
+        return switch (result.*) {
             .empty => content_fingerprint.Fingerprint.init(""),
             .unchanged => |fingerprint| fingerprint,
             .loaded => |bundle| bundle.fingerprint,
@@ -3395,7 +3437,7 @@ pub const Controller = struct {
             self.abortCanonicalPublication(allocator, true);
             return .{ .skip_redraw = true };
         }
-        const fingerprint = canonicalSourceFingerprint(&deferred);
+        const fingerprint = sourceFingerprint(&deferred.finished.result);
         var prepared_source = self.prepareCanonicalSource(
             allocator,
             gate,
@@ -3901,128 +3943,111 @@ pub const Controller = struct {
             }
         }
         self.page.auto_reload.finishMember(finished.background_cycle_id, .source);
-        var pending_reload = self.takeOwnedSourceTerminal(finished);
-        defer if (pending_reload) |*pending| pending.deinit(allocator);
-        if (pending_reload == null or !publication_admitted) return .{ .redraw = .skip };
+        var pending = self.takeOwnedSourceTerminal(finished) orelse return .{ .redraw = .skip };
+        defer pending.deinit(allocator);
+        if (!publication_admitted) return .{ .redraw = .skip };
+        return self.applyAcceptedSource(allocator, finished, &pending);
+    }
 
-        const had_loaded_before = self.navigation.view().activeLoadedDiffConst() != null;
-        const had_action_cursor = self.page.action_cursor.hasOwner();
-        var can_project_status = false;
-        var outcome: SourceApply = .{ .terminal_admitted = true };
-
-        switch (finished.result) {
-            .empty => {
-                var acceptance_restore = if (pending_reload) |pending|
-                    if (self.shouldCaptureAcceptanceRestore(pending.kind)) try self.view().captureDisplayRestore(allocator) else null
-                else
-                    null;
-                errdefer if (acceptance_restore) |*restore| restore.deinit(allocator);
-                self.clearSourceDisplayForReplacement(allocator);
-                self.page.load.replaceEmpty(allocator, .no_changes);
-                if (acceptance_restore) |restore| {
-                    self.installDisplayRestore(allocator, restore);
-                    acceptance_restore = null;
-                }
-                outcome.recovered_failure = self.acceptSourceFingerprint(content_fingerprint.Fingerprint.init(""));
-                _ = self.page.activation.finishMember(finished.identity, .source, .fresh);
-                self.page.transition_publication = .accepted;
-                can_project_status = true;
-            },
-            .unchanged => |fingerprint| {
-                outcome.recovered_failure = self.acceptSourceFingerprint(fingerprint);
-                _ = self.page.activation.finishMember(finished.identity, .source, .fresh);
-                self.page.transition_publication = .accepted;
-                outcome.redraw = .skip_unless_recovered_failure_cleared;
-                return outcome;
-            },
-            .loaded => |*bundle| {
-                const current_loaded = self.navigation.view().activeLoadedDiffConst();
-                const consumed_pending_is_watch = if (pending_reload) |pending| pending.kind == .watch else false;
-                const texts_equal = consumed_pending_is_watch and if (current_loaded) |loaded|
-                    std.mem.eql(u8, loaded.text, bundle.loaded.text)
-                else
-                    false;
-                switch (load_state.watchReloadRebuildDecision(consumed_pending_is_watch, current_loaded != null, texts_equal)) {
-                    .skip_rebuild_identical_text => {
-                        outcome.recovered_failure = self.acceptSourceFingerprint(bundle.fingerprint);
-                        _ = self.page.activation.finishMember(finished.identity, .source, .fresh);
-                        self.page.transition_publication = .accepted;
-                        const prefer_first = !had_loaded_before and !had_action_cursor;
-                        if (prefer_first and self.page.status_load.isPending()) {
-                            self.page.pending_initial_first_visible_selection = true;
-                        }
-                        try self.applyStatusProjection(allocator, prefer_first, .accepted_source);
-                        return outcome;
-                    },
-                    .rebuild_not_watch, .rebuild_no_current_loaded, .rebuild_text_changed => {},
-                }
-
-                var acceptance_restore = if (pending_reload) |pending|
-                    if (self.shouldCaptureAcceptanceRestore(pending.kind))
-                        try self.view().captureDisplayRestore(allocator)
-                    else
-                        null
-                else
-                    null;
-                errdefer if (acceptance_restore) |*restore| restore.deinit(allocator);
-                self.clearSourceDisplayForReplacement(allocator);
-                const session = try self.prepareLoadedSession(allocator, bundle, null);
-                self.page.load.replaceLoaded(allocator, session);
-                if (acceptance_restore) |restore| {
-                    self.installDisplayRestore(allocator, restore);
-                    acceptance_restore = null;
-                }
-                outcome.recovered_failure = self.acceptSourceFingerprint(bundle.fingerprint);
-                _ = self.page.activation.finishMember(finished.identity, .source, .fresh);
-                self.page.transition_publication = .accepted;
-
-                const active_loaded = self.navigation.activeLoadedDiff().?;
-                const restored_from_anchor = if (self.page.pending_display_navigation_restore) |*restore|
-                    self.navigation.restoreReloadAnchor(allocator, active_loaded, restore.authoritative())
-                else if (pending_reload) |*pending|
-                    if (pending.anchor) |*anchor| self.navigation.restoreReloadAnchor(allocator, active_loaded, anchor) else false
-                else
-                    false;
-                if (restored_from_anchor) {
-                    self.navigation.clampSelection(active_loaded.document.files.len);
-                    self.navigation.clampDiffNavigation();
-                } else {
-                    if (!had_loaded_before and !had_action_cursor) {
-                        self.navigation.selectFirstVisibleFile(allocator, active_loaded);
-                    } else if (self.page.action_cursor.hasRestoreAuthority()) {
-                        _ = self.navigation.remapActionCursor(allocator, active_loaded);
-                    } else {
-                        self.navigation.syncSidebarNodeToSelectedFile(active_loaded);
-                    }
-                    self.navigation.clampSelection(active_loaded.document.files.len);
-                    if (self.page.review_display.hide_reviewed_files) {
-                        self.navigation.reconcileSelectionAfterVisibleNodeChange(allocator, active_loaded);
-                    }
-                    self.navigation.clampDiffNavigation();
-                    self.navigation.refreshSearchForSelectedFile(allocator);
-                }
-                can_project_status = true;
-            },
-            .failed => |message| {
-                _ = self.page.activation.finishMember(finished.identity, .source, .failed);
-                self.page.transition_publication = .failed;
-                var failure = try self.applySourceFailure(allocator, pending_reload, std.mem.trim(u8, message, " \t\r\n"));
-                failure.terminal_admitted = true;
-                return failure;
-            },
-            .failed_static => |message| {
-                _ = self.page.activation.finishMember(finished.identity, .source, .failed);
-                self.page.transition_publication = .failed;
-                var failure = try self.applySourceFailure(allocator, pending_reload, message);
-                failure.terminal_admitted = true;
-                return failure;
-            },
+    fn applyAcceptedSource(
+        self: Controller,
+        allocator: std.mem.Allocator,
+        finished: *app_load.DiffLoadFinished,
+        pending: *changes_page.PendingReload,
+    ) !SourceApply {
+        const failure: ?[]const u8 = switch (finished.result) {
+            .failed => |message| std.mem.trim(u8, message, " \t\r\n"),
+            .failed_static => |message| message,
+            .empty, .unchanged, .loaded => null,
+        };
+        if (failure) |message| {
+            _ = self.page.activation.finishMember(finished.identity, .source, .failed);
+            self.page.transition_publication = .failed;
+            return self.applySourceFailure(allocator, pending.kind, message);
         }
 
-        const prefer_first = !had_loaded_before and !had_action_cursor;
-        if (prefer_first and self.page.status_load.isPending()) self.page.pending_initial_first_visible_selection = true;
-        if (can_project_status) try self.applyStatusProjection(allocator, prefer_first, .accepted_source);
+        // Decide once, before transferring the anchor. A manual reload can
+        // clear the tree and finish restoring its selection before status arrives.
+        const prefer_first = pending.anchor == null and
+            !self.page.action_cursor.hasOwner() and
+            self.navigation.view().activeLoadedDiffConst() == null;
+        const replace = self.sourceChangesSession(pending.kind, &finished.result);
+        const fingerprint = sourceFingerprint(&finished.result);
+        if (replace) try self.replaceAcceptedSource(allocator, pending, &finished.result);
+
+        var outcome: SourceApply = .{
+            .terminal_admitted = true,
+            .recovered_failure = self.acceptSourceFingerprint(fingerprint),
+        };
+        _ = self.page.activation.finishMember(finished.identity, .source, .fresh);
+        self.page.transition_publication = .accepted;
+        if (finished.result == .unchanged) {
+            outcome.redraw = .skip_unless_recovered_failure_cleared;
+            return outcome;
+        }
+        if (replace and finished.result == .loaded) {
+            self.restoreSourceSelection(allocator, pending, prefer_first);
+        }
+        if (prefer_first and self.page.status_load.isPending()) {
+            self.page.pending_initial_first_visible_selection = true;
+        }
+        try self.applyStatusProjection(allocator, prefer_first, .accepted_source);
         return outcome;
+    }
+
+    fn replaceAcceptedSource(
+        self: Controller,
+        allocator: std.mem.Allocator,
+        pending: *changes_page.PendingReload,
+        result: *app_load.DiffLoadTaskResult,
+    ) !void {
+        var restore = try self.view().takeDisplayRestore(allocator, pending);
+        errdefer if (restore) |*owned| owned.deinit(allocator);
+        self.clearSourceDisplayForReplacement(allocator);
+        switch (result.*) {
+            .empty => self.page.load.replaceEmpty(allocator, .no_changes),
+            .loaded => |*bundle| {
+                const session = try self.prepareLoadedSession(allocator, bundle, null);
+                self.page.load.replaceLoaded(allocator, session);
+            },
+            .unchanged, .failed, .failed_static => unreachable,
+        }
+        if (restore) |owned| self.installDisplayRestore(allocator, owned);
+    }
+
+    fn restoreSourceSelection(
+        self: Controller,
+        allocator: std.mem.Allocator,
+        pending: *const changes_page.PendingReload,
+        prefer_first: bool,
+    ) void {
+        const loaded = self.navigation.activeLoadedDiff().?;
+        const anchor = if (self.page.pending_display_navigation_restore) |*restore|
+            restore.authoritative()
+        else if (pending.anchor) |*captured|
+            captured
+        else
+            null;
+        if (anchor) |saved| {
+            if (self.navigation.restoreReloadAnchor(allocator, loaded, saved)) {
+                self.navigation.clampSelection(loaded.document.files.len);
+                self.navigation.clampDiffNavigation();
+                return;
+            }
+        }
+        if (prefer_first) {
+            self.navigation.selectFirstVisibleFile(allocator, loaded);
+        } else if (self.page.action_cursor.hasRestoreAuthority()) {
+            _ = self.navigation.remapActionCursor(allocator, loaded);
+        } else {
+            self.navigation.syncSidebarNodeToSelectedFile(loaded);
+        }
+        self.navigation.clampSelection(loaded.document.files.len);
+        if (self.page.review_display.hide_reviewed_files) {
+            self.navigation.reconcileSelectionAfterVisibleNodeChange(allocator, loaded);
+        }
+        self.navigation.clampDiffNavigation();
+        self.navigation.refreshSearchForSelectedFile(allocator);
     }
 
     /// Records a watch-cycle source failure into the outcome. The non-watch
@@ -4040,33 +4065,23 @@ pub const Controller = struct {
     fn applySourceFailure(
         self: Controller,
         allocator: std.mem.Allocator,
-        pending_reload: ?changes_page.PendingReload,
+        kind: changes_page.ReloadKind,
         message: []const u8,
     ) !SourceApply {
-        if (pending_reload != null and pending_reload.?.kind == .watch) {
-            var outcome: SourceApply = .{ .redraw = .skip };
+        var outcome: SourceApply = .{ .terminal_admitted = true };
+        if (kind == .watch) {
             self.recordWatchSourceFailure(&outcome, message);
-            if (outcome.auto_reload_failure != null) outcome.redraw = .normal;
-            return outcome;
+            if (outcome.auto_reload_failure == null) outcome.redraw = .skip;
+        } else {
+            try self.replaceSourceFailure(allocator, message);
         }
-        try self.replaceSourceFailure(allocator, message);
-        return .{};
+        return outcome;
     }
 
     fn acceptSourceFingerprint(self: Controller, fingerprint: content_fingerprint.Fingerprint) ?auto_reload.FailureIdentity {
         const recovered_failure = self.page.auto_reload.last_failure;
         self.page.auto_reload.acceptSource(fingerprint);
         return recovered_failure;
-    }
-
-    /// Watch reloads always preserve acceptance-time navigation. Action
-    /// reloads do so only after a later explicit sidebar selection has revoked
-    /// the original action target; this captures the current user path before
-    /// replacing the source arena.
-    fn shouldCaptureAcceptanceRestore(self: Controller, kind: changes_page.ReloadKind) bool {
-        return kind == .watch or
-            (kind == .action_result and self.page.action_cursor.hasOwner() and
-                !self.page.action_cursor.hasRestoreAuthority());
     }
 
     pub fn restoreDisplayedNavigation(
@@ -6884,6 +6899,37 @@ test "old repository read generated syntax terminal drains without decorating re
     try std.testing.expect(applied.skip_redraw);
     try std.testing.expect(page.changes_projection.syntax_pending == null);
     try std.testing.expect(bundle.decoration == .eligible);
+}
+
+test "changes sidebar redraws on identical status after a failed watch replaced the source" {
+    const allocator = std.testing.allocator;
+    var page: changes_page.ChangesPageState = .{ .source_session_revision = 5 };
+    defer page.deinit(allocator);
+    var initial = try git_status.StatusBundle.parseOwned(allocator, " M a\x00");
+    try page.git_status.replace("/repo", &initial);
+    var status_message = @import("../../state.zig").StatusMessage{};
+    const controller = testController(&page, &status_message, .unstaged);
+
+    controller.invalidateStatusSnapshot();
+    controller.advanceSourceSessionRevision(allocator);
+    page.status_load.markFailure(true);
+    for ([_]bool{ false, true }) |skip_redraw| {
+        const cycle = page.auto_reload.beginCycle(true).?;
+        controller.invalidateStatusSnapshot();
+        page.status_load.begin(cycle, .{});
+        try std.testing.expect(page.auto_reload.markMemberStarted(cycle, .status));
+        var finished: app_load.StatusLoadFinished = .{
+            .identity = page.activation.currentIdentity().?,
+            .generation = page.status_load.generation,
+            .background_cycle_id = cycle,
+            .repo_root = try allocator.dupe(u8, "/repo"),
+            .result = .{ .loaded = try git_status.StatusBundle.parseOwned(allocator, " M a\x00") },
+        };
+        defer finished.deinit(allocator);
+        const applied = try controller.applyStatusFinished(allocator, &finished, false);
+        try std.testing.expect(page.status_load.isFresh());
+        try std.testing.expectEqual(skip_redraw, applied.skip_redraw);
+    }
 }
 
 test "status line stats change invalidates retained projection cache" {

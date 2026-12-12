@@ -11,7 +11,13 @@ const process_runner = @import("../process/runner.zig");
 /// Keep `--` before the operands as well: it terminates command options.
 pub const literal_pathspec_prefix = [_][]const u8{ "git", "--literal-pathspecs" };
 
-pub const Error = error{
+pub const StopError = error{
+    CanceledBeforeUpdate,
+    CanceledDuringUpdate,
+    TerminationUnconfirmed,
+};
+
+pub const Error = StopError || error{
     StreamTooLong,
     OutOfMemory,
     SpawnFailed,
@@ -48,16 +54,35 @@ pub const LocalGitEnvironment = struct {
     }
 };
 
-/// Borrowed authority for one synchronous repository command.
+/// Borrowed authority for one synchronous repository command. Preflight reads
+/// can be canceled without implying that the subsequent update was launched.
 pub const DirectoryContext = struct {
     cwd: std.Io.Dir,
     environment: *const LocalGitEnvironment,
+    cancellation: ?process_runner.CancellationView = null,
+    updating: bool = false,
+
+    pub fn forUpdate(self: DirectoryContext) DirectoryContext {
+        std.debug.assert(!self.updating);
+        var update = self;
+        update.updating = true;
+        return update;
+    }
 };
 
 pub const CapturedOptions = struct {
     argv: []const []const u8,
     stdout_limit: std.Io.Limit,
     stderr_limit: std.Io.Limit,
+
+    fn withoutInput(self: CapturedOptions) StdinOptions {
+        return .{
+            .argv = self.argv,
+            .stdin = &.{},
+            .stdout_limit = self.stdout_limit,
+            .stderr_limit = self.stderr_limit,
+        };
+    }
 };
 
 pub const BoundedCaptureResult = process_runner.BoundedCaptureResult;
@@ -75,30 +100,16 @@ pub fn runCaptured(
     context: DirectoryContext,
     options: CapturedOptions,
 ) Error!process_runner.Result {
-    return process_runner.runCaptured(allocator, io, .{
-        .argv = options.argv,
-        .cwd = .{ .dir = context.cwd },
-        .environ_map = context.environment.borrow(),
-        .stdout_limit = options.stdout_limit,
-        .stderr_limit = options.stderr_limit,
-    }) catch |err| return fromRunnerError(err);
+    return runWithStdin(allocator, io, context, options.withoutInput());
 }
 
-/// Preserve stdout/stderr overflow as separate terminals while retaining the
-/// shared runner's child and buffer ownership.
 pub fn runCapturedBounded(
     allocator: std.mem.Allocator,
     io: std.Io,
     context: DirectoryContext,
     options: CapturedOptions,
 ) std.mem.Allocator.Error!BoundedCaptureResult {
-    return process_runner.runCapturedBounded(allocator, io, .{
-        .argv = options.argv,
-        .cwd = .{ .dir = context.cwd },
-        .environ_map = context.environment.borrow(),
-        .stdout_limit = options.stdout_limit,
-        .stderr_limit = options.stderr_limit,
-    });
+    return runWithStdinBounded(allocator, io, context, options.withoutInput());
 }
 
 pub fn runWithStdin(
@@ -107,30 +118,84 @@ pub fn runWithStdin(
     context: DirectoryContext,
     options: StdinOptions,
 ) Error!process_runner.Result {
-    return process_runner.runWithStdin(allocator, io, .{
-        .argv = options.argv,
-        .cwd = .{ .dir = context.cwd },
-        .environ_map = context.environment.borrow(),
-        .stdin = options.stdin,
-        .stdout_limit = options.stdout_limit,
-        .stderr_limit = options.stderr_limit,
-    }) catch |err| return fromRunnerError(err);
+    var result = try runWithStdinDetailed(allocator, io, context, options);
+    return switch (result) {
+        .ok => |value| value,
+        .failed => |*failure| {
+            defer failure.deinit(allocator);
+            return fromRunnerError(failure.toError());
+        },
+    };
 }
 
+pub fn runWithStdinDetailed(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    context: DirectoryContext,
+    options: StdinOptions,
+) Error!process_runner.DetailedResult {
+    const result = try execute(allocator, io, context, options);
+    return switch (result) {
+        .completed => |value| .{ .ok = value },
+        .failed => |failure| .{ .failed = failure },
+        .stdout_limit_exceeded, .stderr_limit_exceeded => error.StreamTooLong,
+    };
+}
+
+/// Strict object readers own distinct overflow results and use the existing
+/// runner failure path for non-overflow errors. They never launch updates.
 pub fn runWithStdinBounded(
     allocator: std.mem.Allocator,
     io: std.Io,
     context: DirectoryContext,
     options: StdinOptions,
 ) std.mem.Allocator.Error!BoundedCaptureResult {
-    return process_runner.runWithStdinBounded(allocator, io, .{
+    std.debug.assert(!context.updating);
+    return execute(allocator, io, context, options) catch |err| switch (err) {
+        error.CanceledBeforeUpdate => .{ .failed = .{ .capture = error.Canceled } },
+        error.CanceledDuringUpdate => unreachable,
+        error.TerminationUnconfirmed => .{ .failed = .{ .wait = error.Unexpected } },
+    };
+}
+
+fn execute(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    context: DirectoryContext,
+    options: StdinOptions,
+) StopError!BoundedCaptureResult {
+    const result = process_runner.runLocal(allocator, io, .{
         .argv = options.argv,
         .cwd = .{ .dir = context.cwd },
         .environ_map = context.environment.borrow(),
         .stdin = options.stdin,
         .stdout_limit = options.stdout_limit,
         .stderr_limit = options.stderr_limit,
-    });
+    }, context.cancellation);
+    return switch (result) {
+        .completed => |value| .{ .completed = value.ordinary },
+        .stdin_failed => |failure| .{ .failed = .{ .stdin = .{
+            .err = failure.err,
+            .result = failure.result.ordinary,
+        } } },
+        .timed_out => unreachable, // Local Git has no deadline.
+        .canceled => |phase| if (context.updating and phase == .started)
+            error.CanceledDuringUpdate
+        else
+            error.CanceledBeforeUpdate,
+        .failed => |failure| switch (failure) {
+            .empty_argv => .{ .failed = .empty_argv },
+            .spawn => |err| .{ .failed = .{ .spawn = err } },
+            .stdin_start, .control_start => |err| .{ .failed = .{ .stdin_start = err } },
+            .unsupported_process_control => .{ .failed = .{ .spawn = error.Unexpected } },
+            .terminate, .wait => error.TerminationUnconfirmed,
+            .capture => |err| switch (err) {
+                error.StdoutLimitExceeded => .stdout_limit_exceeded,
+                error.StderrLimitExceeded => .stderr_limit_exceeded,
+                else => .{ .failed = .{ .capture = err } },
+            },
+        },
+    };
 }
 
 /// Translate runner mechanics without importing domain result vocabulary.
@@ -214,4 +279,32 @@ test "bounded Git adapter preserves stdout and stderr overflow terminals" {
     });
     defer stderr.deinit(std.testing.allocator);
     try std.testing.expect(stderr == .stderr_limit_exceeded);
+}
+
+test "bounded Git cancellation keeps its failure channel and a pending update stays unstarted" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var environment = try LocalGitEnvironment.initFromParent(allocator, null);
+    defer environment.deinit();
+    const stopped = std.atomic.Value(u64).init(11);
+    const context: DirectoryContext = .{
+        .cwd = tmp.dir,
+        .environment = &environment,
+        .cancellation = .{ .generation = 11, .canceled_generation = &stopped },
+    };
+    const options: StdinOptions = .{
+        .argv = &.{ "git", "--version" },
+        .stdin = "pending input",
+        .stdout_limit = .limited(64),
+        .stderr_limit = .limited(64),
+    };
+    var read = try runWithStdinBounded(allocator, std.testing.io, context, options);
+    defer read.deinit(allocator);
+    try std.testing.expect(read == .failed);
+    try std.testing.expectEqual(error.Canceled, read.failed.toError());
+    try std.testing.expectError(
+        error.CanceledBeforeUpdate,
+        runWithStdinDetailed(allocator, std.testing.io, context.forUpdate(), options),
+    );
 }

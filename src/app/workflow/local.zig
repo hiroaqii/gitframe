@@ -953,6 +953,10 @@ pub const Controller = struct {
                 }
                 return self.reloadIntent(result.pending, terminal.active_matches, applied.reload);
             },
+            .stopped => {
+                _ = self.setActionFailureStatus("commit", result.result);
+                return null;
+            },
             .failed, .failed_static => {
                 self.state.commit_panel.commit_error = .commit_failed;
                 _ = self.setActionFailureStatus("commit", result.result);
@@ -991,6 +995,10 @@ pub const Controller = struct {
                     self.setStatus("amended: {s}", .{result.repo_root});
                 }
                 return self.reloadIntent(result.pending, terminal.active_matches, applied.reload);
+            },
+            .stopped => {
+                _ = self.setActionFailureStatus("amend", result.result);
+                return null;
             },
             .failed, .failed_static => {
                 self.state.commit_panel.commit_error = .amend_failed;
@@ -1046,6 +1054,7 @@ pub const Controller = struct {
     ) bool {
         switch (result) {
             .ok => return false,
+            .stopped => |stop| self.setStatus(prefix ++ " {s}", .{stop.message()}),
             .failed => |message| self.setStatus(prefix ++ " failed: {s}", .{git_ops.trimGitOutput(message)}),
             .failed_static => |message| self.setStatus(prefix ++ " failed: {s}", .{message}),
         }

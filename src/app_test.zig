@@ -106,7 +106,7 @@ test "selectionContext returns null selected without a target" {
     try std.testing.expectEqualStrings("working tree changes", selection.source.label);
     try std.testing.expect(selection.selected == null);
 }
-test "quit waits for pending git action" {
+test "quit signals the active local action and leaves task cleanup to shutdown" {
     var app: App = .{ .allocator = std.testing.allocator };
     action_lifecycle.testing.installAccepted(&app.action_runtime, .{ .generation = 7, .kind = .stage_file });
     defer action_lifecycle.testing.clear(&app.action_runtime);
@@ -117,9 +117,9 @@ test "quit waits for pending git action" {
 
     try app.update(.quit, &tc.ctx);
 
-    try std.testing.expect(!tc.ctx.shouldQuit());
+    try std.testing.expect(tc.ctx.shouldQuit());
     try std.testing.expect(app.action_runtime.view().hasPending());
-    try std.testing.expectEqualStrings("finish current git action before quitting", app.status.text());
+    try std.testing.expect(app.action_runtime.view().localCanceling());
 }
 
 test "quit exits when no git action is pending" {

@@ -331,6 +331,7 @@ fn runSensitiveRemoteCommand(
         .stderr_limit = .limited(max_remote_diagnostic_bytes),
     }, .sensitive, control);
     return switch (controlled) {
+        .stdin_failed => unreachable, // Capture-only commands never start a writer.
         .completed => |captured| switch (captured) {
             .sensitive => |result| .{ .completed = result },
             .ordinary => unreachable,

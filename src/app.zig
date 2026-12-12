@@ -439,6 +439,7 @@ pub const App = struct {
                 .compare => origins.compare(),
             },
             .repository_status = &self.pages.repository.status,
+            .shell_status = &self.status,
             .history_status = &self.pages.history.status,
             .compare_status = &self.pages.compare.status,
             .effect_snapshot = origins.snapshot,
@@ -533,7 +534,7 @@ pub const App = struct {
         const transition_input = incoming == .transition_input;
         const transition_was_visible = transition_input and self.screen_transition.cancel();
         var msg: Msg = if (transition_input)
-            self.shellInputView().handleEvent(incoming.transition_input) orelse .transition_cancel
+            self.routeShellInput(incoming.transition_input) orelse .transition_cancel
         else
             incoming;
         if (msg == .stash_input) switch (try self.stashWorkflow().applyInput(msg.stash_input)) {
@@ -836,6 +837,7 @@ pub const App = struct {
             .git_action_spinner_tick => |generation| if (self.actionLifecycle().tick(generation)) self.redraw_plan.requestSkip(),
             .git_action_spinner_timer_failed => |generation| self.actionLifecycle().timerFailed(generation),
             .cancel_remote_action => _ = self.remoteWorkflow().cancelActiveRemote(false),
+            .cancel_local_action => |generation| self.actionLifecycle().cancelLocal(generation),
             .quit => {
                 self.drag_auto_scroll.clear();
                 self.requestQuit(ctx);
@@ -888,7 +890,12 @@ pub const App = struct {
     }
 
     fn requestQuit(self: *App, ctx: *chasen.Ctx(Msg)) void {
-        if (self.actionLifecycleView().hasPending()) {
+        const actions = self.actionLifecycleView();
+        if (actions.localGeneration()) |generation| {
+            // Chasen discards queued work and joins running tasks on shutdown.
+            // Unlike Esc, quit does not need to wait for a delivered result.
+            self.actionLifecycle().cancelLocal(generation);
+        } else if (actions.hasPending()) {
             if (self.remoteWorkflow().cancelActiveRemote(true)) return;
             self.setStatus("finish current git action before quitting", .{});
             return;
@@ -1596,6 +1603,8 @@ pub const App = struct {
             .theme = self.theme,
             .keymap = self.keymap,
             .action = self.actionLifecycleView(),
+            .local_cancelable = self.actionLifecycleView().localGeneration() != null and
+                self.shellInputView().escapeCancelsLocal(),
             .remote_cancelable = remote.canCancel(self.actionLifecycleView().acceptedPending()),
             .remote_canceling = remote.canceling(),
             .status = &self.status,
@@ -1667,7 +1676,18 @@ pub const App = struct {
             .mouse => |mouse| if (mouse.type == .press) return .{ .transition_input = event },
             else => {},
         };
-        return self.shellInputView().handleEvent(event);
+        return self.routeShellInput(event);
+    }
+
+    fn routeShellInput(self: *const App, event: chasen.Event) ?Msg {
+        var input = self.shellInputView();
+        if (event == .mouse) {
+            input.footer_status_target = app_view.footerStatusTarget(
+                self.shellViewContext(),
+                input.layout.footer.width,
+            );
+        }
+        return input.handleEvent(event);
     }
 
     fn shellInputView(self: *const App) shell_input.View {
@@ -1784,6 +1804,7 @@ pub const App = struct {
             .branch_switch_query_mode = self.remote_workflow.branch_switch.query_mode,
             .branch_switch_query_len = self.remote_workflow.branch_switch.query.len,
             .branch_switch_pending = self.remote_workflow.branch_switch.worktree_pending,
+            .local_action_generation = self.actionLifecycleView().localGeneration(),
             .remote_action_cancelable = self.remoteWorkflowView().canCancel(self.actionLifecycleView().acceptedPending()),
             .remote_error_interactive = self.remoteWorkflowView().pushRetryTarget() != null,
             .command_line_active = self.commandLineView() != null,
@@ -1791,7 +1812,6 @@ pub const App = struct {
             .keymap = self.keymap,
             .overlay = &self.overlay,
             .layout = layout,
-            .footer_status_target = app_view.footerStatusTarget(self.shellViewContext(), layout.footer.width),
         };
     }
 
