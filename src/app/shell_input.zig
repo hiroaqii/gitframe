@@ -97,6 +97,7 @@ pub const View = struct {
     branch_switch_query_len: usize = 0,
     branch_switch_pending: bool = false,
     remote_action_cancelable: bool = false,
+    local_action_generation: ?u64 = null,
     remote_error_interactive: bool = false,
     command_line_active: bool = false,
     repository_command_available: bool = false,
@@ -111,6 +112,14 @@ pub const View = struct {
             .focus_out => .focus_lost,
             else => app_input.eventToMsg(self.keyContext(), event),
         };
+    }
+
+    /// Use the actual key owner, including page-specific back and clear actions.
+    pub fn escapeCancelsLocal(self: View) bool {
+        const msg = app_input.keyToMsg(self.keyContext(), .{
+            .codepoint = chasen.Key.escape,
+        }) orelse return false;
+        return msg == .cancel_local_action;
     }
 
     fn keyContext(self: View) app_input.KeyContext {
@@ -137,6 +146,7 @@ pub const View = struct {
             .remote_error_mode = self.overlay.isRemoteError(),
             .remote_error_interactive = self.remote_error_interactive,
             .remote_action_cancelable = self.remote_action_cancelable,
+            .local_action_generation = self.local_action_generation,
             .active_selection_gesture = if (self.activeDiffSelectionOwner()) |selection| selection.active() else self.active_page == .repository and self.repository.page_state.activeMouseOwner(),
             .command_line_active = self.command_line_active,
             .repository_command_available = self.repository_command_available,

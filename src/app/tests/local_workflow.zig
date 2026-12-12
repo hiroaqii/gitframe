@@ -714,3 +714,73 @@ test "unstaging the last mixed hunk restores both hunks and targets the same cha
     try app.update(app.handleEvent(reload).?, &ctx.ctx);
     try drainAndExpectChangesSummary(&app, &ctx, "1 files / 2 hunks");
 }
+
+test "local action cancel keeps the fence until the queued task reports and reloads before retry" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try checkWorkflowGit(tmp.dir, &.{ "git", "init", "--initial-branch=main" }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "old\n" });
+    try checkWorkflowGit(tmp.dir, &.{ "git", "add", "--", "a" }, null);
+    try checkWorkflowGit(tmp.dir, &.{
+        "git",    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-m", "base",
+    }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "new\n" });
+    var app = try initWorkflowChanges(tmp.dir);
+    defer app.deinit(.{ .allocator = allocator, .io = io });
+    var ctx: chasen.testing.TestCtx(App.Msg) = undefined;
+    ctx.init(allocator, io);
+    defer ctx.deinit();
+    const reload = chasen.Event{ .key_press = .{ .codepoint = 'r' } };
+    const stage = chasen.Event{ .key_press = .{ .codepoint = ' ' } };
+    const escape = chasen.Event{ .key_press = .{ .codepoint = chasen.Key.escape } };
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainChangesTasks(&app, &ctx);
+    try app.update(app.handleEvent(stage).?, &ctx.ctx);
+    const lifecycle = app.action_runtime.view();
+    const owner = lifecycle.acceptedPending().?;
+    try expectLocalCancelHint(&app, true);
+    app.pages.changes.search.mode = true;
+    try expectLocalCancelHint(&app, false);
+    try app.update(app.handleEvent(escape).?, &ctx.ctx);
+    try std.testing.expect(!lifecycle.localCanceling());
+    const stop = app.handleEvent(escape).?;
+    try app.update(stop, &ctx.ctx);
+    try app.update(stop, &ctx.ctx);
+    try std.testing.expect(lifecycle.isAccepted(owner));
+    try std.testing.expect(owner.cancellation().?.requested());
+    try std.testing.expect(!app.pages.changes.repository_read_authority.mayStartRepositoryRead());
+
+    var task = ctx.takeTask(0).?;
+    defer task.deinit();
+    const terminal = try task.run();
+    try std.testing.expectEqual(.before_update, terminal.action_finished.stage_file.result.stopped);
+    try app.update(terminal, &ctx.ctx);
+    try std.testing.expect(!lifecycle.hasPending());
+    try std.testing.expect(!changesActionFence(&app).view().hasActionCursor());
+    try std.testing.expect(ctx.pendingTaskCount() > 0);
+    if (app.handleEvent(stage)) |msg| try app.update(msg, &ctx.ctx);
+    try std.testing.expect(!lifecycle.hasPending());
+    try drainChangesTasks(&app, &ctx);
+    try checkWorkflowGit(tmp.dir, &.{ "git", "show", ":a" }, "old\n");
+
+    try app.update(app.handleEvent(stage).?, &ctx.ctx);
+    try app.update(stop, &ctx.ctx);
+    try std.testing.expect(!lifecycle.localCanceling());
+    try drainChangesTasks(&app, &ctx);
+    try checkWorkflowGit(tmp.dir, &.{ "git", "show", ":a" }, "new\n");
+}
+
+fn expectLocalCancelHint(app: *const App, visible: bool) !void {
+    var screen: chasen.testing.TestSurface = undefined;
+    try screen.init(120, 32);
+    defer screen.deinit();
+    try app.view(&screen.surface);
+    if (visible) {
+        try app_test_support.expectSnapshotContains(&screen, "Esc: cancel");
+    } else {
+        try app_test_support.expectSnapshotNotContains(&screen, "Esc: cancel");
+    }
+}

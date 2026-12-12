@@ -31,6 +31,24 @@ pub const ActionKind = enum {
     apply_stash,
     drop_stash,
 
+    pub fn isRemote(self: ActionKind) bool {
+        return switch (self) {
+            .push, .pull, .fetch => true,
+            .stage_file,
+            .unstage_file,
+            .stage_hunk,
+            .unstage_hunk,
+            .discard_file,
+            .commit,
+            .amend,
+            .switch_branch,
+            .create_stash,
+            .apply_stash,
+            .drop_stash,
+            => false,
+        };
+    }
+
     /// Whether an already-running background read must be discarded while
     /// this action is pending. Keep this exhaustive: adding an action must
     /// make its repository-mutation policy explicit.
@@ -58,7 +76,24 @@ pub const ActionKind = enum {
 pub const PendingAction = struct {
     generation: u64,
     kind: ActionKind,
+    /// Borrowed until the runtime joins the task. Only the controller writes it.
+    local_stop: ?*const std.atomic.Value(u64) = null,
+
+    pub fn cancellation(self: PendingAction) ?process_runner.CancellationView {
+        return .{
+            .generation = self.generation,
+            .canceled_generation = self.local_stop orelse return null,
+        };
+    }
 };
+
+fn localDirectory(task: anytype) git_command.DirectoryContext {
+    return .{
+        .cwd = task.root.dir(),
+        .environment = &task.environment,
+        .cancellation = task.pending.cancellation(),
+    };
+}
 
 pub const CreateStashFinished = struct {
     pending: PendingAction,
@@ -83,12 +118,14 @@ pub fn CreateStashTask(comptime Msg: type) type {
         environment: git_command.LocalGitEnvironment,
 
         pub fn run(task: *@This(), allocator: std.mem.Allocator, io: std.Io) std.Io.Cancelable!Msg {
-            const result = git_stash.create(allocator, io, .{ .cwd = task.root.dir(), .environment = &task.environment }, .{
+            const result = git_stash.create(allocator, io, localDirectory(task), .{
                 .branch = task.snapshot.?.branch,
                 .oid = task.snapshot.?.oid,
                 .scope = task.scope,
                 .message = task.message,
-            }) catch |err| git_stash.CreateResult{ .operation = .{ .failed_static = @errorName(err) } };
+            }) catch |err| git_stash.CreateResult{
+                .operation = git_operations.OperationResult.fromError(err),
+            };
             return task.finish(result);
         }
 
@@ -133,7 +170,7 @@ pub fn StashSelectionTask(comptime Msg: type) type {
 
         pub fn run(task: *@This(), allocator: std.mem.Allocator, io: std.Io) std.Io.Cancelable!Msg {
             const target = task.confirmation.?;
-            const result = git_stash.performSelection(allocator, io, .{ .cwd = task.root.dir(), .environment = &task.environment }, .{
+            const result = git_stash.performSelection(allocator, io, localDirectory(task), .{
                 .action = target.action,
                 .branch = target.snapshot.branch,
                 .head_oid = target.snapshot.oid,
@@ -427,18 +464,7 @@ pub const SwitchBranchFinished = struct {
     }
 };
 
-pub const FileActionTaskResult = union(enum) {
-    ok,
-    failed: []u8,
-    failed_static: []const u8,
-
-    pub fn deinit(self: FileActionTaskResult, allocator: std.mem.Allocator) void {
-        switch (self) {
-            .ok, .failed_static => {},
-            .failed => |message| allocator.free(message),
-        }
-    }
-};
+pub const FileActionTaskResult = git_operations.OperationResult;
 
 /// Async task for `git add -- <path>`.
 ///
@@ -456,7 +482,13 @@ pub fn StageFileTask(comptime Msg: type) type {
         target_kind: git_ops.TargetKind,
 
         pub fn run(task: *@This(), allocator: std.mem.Allocator, io: std.Io) std.Io.Cancelable!Msg {
-            return task.finish(runStageTarget(task.directoryContext(), task.path, task.target_kind, allocator, io));
+            return task.finish(runStageTarget(
+                localDirectory(task),
+                task.path,
+                task.target_kind,
+                allocator,
+                io,
+            ));
         }
 
         pub fn failed(task: *@This(), failure: chasen.TaskStartError, _: std.mem.Allocator) Msg {
@@ -485,10 +517,6 @@ pub fn StageFileTask(comptime Msg: type) type {
                 .result = result,
             } });
         }
-
-        fn directoryContext(task: *@This()) git_command.DirectoryContext {
-            return .{ .cwd = task.root.dir(), .environment = &task.environment };
-        }
     };
 }
 
@@ -508,7 +536,13 @@ pub fn UnstageFileTask(comptime Msg: type) type {
         target_kind: git_ops.TargetKind,
 
         pub fn run(task: *@This(), allocator: std.mem.Allocator, io: std.Io) std.Io.Cancelable!Msg {
-            return task.finish(runUnstageTarget(task.directoryContext(), task.paths, task.target_kind, allocator, io));
+            return task.finish(runUnstageTarget(
+                localDirectory(task),
+                task.paths,
+                task.target_kind,
+                allocator,
+                io,
+            ));
         }
 
         pub fn failed(task: *@This(), failure: chasen.TaskStartError, _: std.mem.Allocator) Msg {
@@ -538,10 +572,6 @@ pub fn UnstageFileTask(comptime Msg: type) type {
                 .result = result,
             } });
         }
-
-        fn directoryContext(task: *@This()) git_command.DirectoryContext {
-            return .{ .cwd = task.root.dir(), .environment = &task.environment };
-        }
     };
 }
 
@@ -561,7 +591,7 @@ pub fn StageHunkTask(comptime Msg: type) type {
         session_mark_mutation: git_ops.SessionHunkMarkMutation,
 
         pub fn run(task: *@This(), allocator: std.mem.Allocator, io: std.Io) std.Io.Cancelable!Msg {
-            return task.finish(runStageHunk(task.directoryContext(), task.patch, allocator, io));
+            return task.finish(runStageHunk(localDirectory(task), task.patch, allocator, io));
         }
 
         pub fn failed(task: *@This(), failure: chasen.TaskStartError, _: std.mem.Allocator) Msg {
@@ -592,10 +622,6 @@ pub fn StageHunkTask(comptime Msg: type) type {
                 .result = result,
             } });
         }
-
-        fn directoryContext(task: *@This()) git_command.DirectoryContext {
-            return .{ .cwd = task.root.dir(), .environment = &task.environment };
-        }
     };
 }
 
@@ -613,7 +639,7 @@ pub fn UnstageHunkTask(comptime Msg: type) type {
         reload_after_success: bool = false,
 
         pub fn run(task: *@This(), allocator: std.mem.Allocator, io: std.Io) std.Io.Cancelable!Msg {
-            return task.finish(runUnstageHunk(task.directoryContext(), task.patch, allocator, io));
+            return task.finish(runUnstageHunk(localDirectory(task), task.patch, allocator, io));
         }
 
         pub fn failed(task: *@This(), failure: chasen.TaskStartError, _: std.mem.Allocator) Msg {
@@ -645,10 +671,6 @@ pub fn UnstageHunkTask(comptime Msg: type) type {
                 .result = result,
             } });
         }
-
-        fn directoryContext(task: *@This()) git_command.DirectoryContext {
-            return .{ .cwd = task.root.dir(), .environment = &task.environment };
-        }
     };
 }
 
@@ -665,7 +687,7 @@ pub fn DiscardFileTask(comptime Msg: type) type {
         path: []u8,
 
         pub fn run(task: *@This(), allocator: std.mem.Allocator, io: std.Io) std.Io.Cancelable!Msg {
-            return task.finish(runDiscardFile(task.directoryContext(), task.path, allocator, io));
+            return task.finish(runDiscardFile(localDirectory(task), task.path, allocator, io));
         }
 
         pub fn failed(task: *@This(), failure: chasen.TaskStartError, _: std.mem.Allocator) Msg {
@@ -693,10 +715,6 @@ pub fn DiscardFileTask(comptime Msg: type) type {
                 .result = result,
             } });
         }
-
-        fn directoryContext(task: *@This()) git_command.DirectoryContext {
-            return .{ .cwd = task.root.dir(), .environment = &task.environment };
-        }
     };
 }
 
@@ -714,7 +732,13 @@ pub fn CommitTask(comptime Msg: type) type {
         body: ?[]u8,
 
         pub fn run(task: *@This(), allocator: std.mem.Allocator, io: std.Io) std.Io.Cancelable!Msg {
-            return task.finish(runCommit(task.directoryContext(), task.subject, task.body, allocator, io));
+            return task.finish(runCommit(
+                localDirectory(task),
+                task.subject,
+                task.body,
+                allocator,
+                io,
+            ));
         }
 
         pub fn failed(task: *@This(), failure: chasen.TaskStartError, _: std.mem.Allocator) Msg {
@@ -740,10 +764,6 @@ pub fn CommitTask(comptime Msg: type) type {
                 .result = result,
             } });
         }
-
-        fn directoryContext(task: *@This()) git_command.DirectoryContext {
-            return .{ .cwd = task.root.dir(), .environment = &task.environment };
-        }
     };
 }
 
@@ -758,7 +778,13 @@ pub fn AmendTask(comptime Msg: type) type {
         body: ?[]u8,
 
         pub fn run(task: *@This(), allocator: std.mem.Allocator, io: std.Io) std.Io.Cancelable!Msg {
-            return task.finish(runAmend(task.directoryContext(), task.subject, task.body, allocator, io));
+            return task.finish(runAmend(
+                localDirectory(task),
+                task.subject,
+                task.body,
+                allocator,
+                io,
+            ));
         }
 
         pub fn failed(task: *@This(), failure: chasen.TaskStartError, _: std.mem.Allocator) Msg {
@@ -783,10 +809,6 @@ pub fn AmendTask(comptime Msg: type) type {
                 .repo_root = repo_root,
                 .result = result,
             } });
-        }
-
-        fn directoryContext(task: *@This()) git_command.DirectoryContext {
-            return .{ .cwd = task.root.dir(), .environment = &task.environment };
         }
     };
 }
@@ -1018,7 +1040,15 @@ pub fn SwitchBranchTask(comptime Msg: type) type {
         target_oid: []u8,
 
         pub fn run(task: *@This(), allocator: std.mem.Allocator, io: std.Io) std.Io.Cancelable!Msg {
-            return task.finish(runSwitchBranch(task.directoryContext(), task.expected_branch, task.expected_oid, task.target_branch, task.target_oid, allocator, io));
+            return task.finish(runSwitchBranch(
+                localDirectory(task),
+                task.expected_branch,
+                task.expected_oid,
+                task.target_branch,
+                task.target_oid,
+                allocator,
+                io,
+            ));
         }
 
         pub fn failed(task: *@This(), failure: chasen.TaskStartError, _: std.mem.Allocator) Msg {
@@ -1051,10 +1081,6 @@ pub fn SwitchBranchTask(comptime Msg: type) type {
                 .new_branch = new_branch,
                 .result = result,
             } });
-        }
-
-        fn directoryContext(task: *@This()) git_command.DirectoryContext {
-            return .{ .cwd = task.root.dir(), .environment = &task.environment };
         }
     };
 }
@@ -1225,16 +1251,12 @@ pub fn runSwitchBranch(context: git_command.DirectoryContext, expected_branch: [
 }
 
 fn runOperationMapped(comptime prefix: []const u8, request: git_operations.OperationRequest, allocator: std.mem.Allocator, io: std.Io) FileActionTaskResult {
-    const raw_result = git_operations.runOperation(allocator, io, request) catch |err| {
+    return git_operations.runOperation(allocator, io, request) catch |err| {
+        if (git_operations.Stop.fromError(err)) |stop| return .{ .stopped = stop };
         return .{
             .failed = std.fmt.allocPrint(allocator, prefix ++ " failed: {s}", .{@errorName(err)}) catch
                 return .{ .failed_static = prefix ++ " failed: OutOfMemory" },
         };
-    };
-    return switch (raw_result) {
-        .ok => .ok,
-        .failed => |message| .{ .failed = message },
-        .failed_static => |message| .{ .failed_static = message },
     };
 }
 

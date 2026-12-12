@@ -86,7 +86,7 @@ pub const View = struct {
 
     pub fn canCancel(self: View, pending: ?app_actions.PendingAction) bool {
         const action = pending orelse return false;
-        return isBackgroundRemoteKind(action.kind) and self.state.action_control.isActive(action.generation);
+        return action.kind.isRemote() and self.state.action_control.isActive(action.generation);
     }
 };
 
@@ -124,6 +124,7 @@ pub const Controller = struct {
     active_page: page.Id,
     branch_origin: ?effect_origin.PageOrigin,
     repository_status: *app_state.StatusMessage,
+    shell_status: *app_state.StatusMessage,
     history_status: *app_state.StatusMessage,
     compare_status: *app_state.StatusMessage,
     effect_snapshot: effect_origin.Snapshot,
@@ -144,7 +145,7 @@ pub const Controller = struct {
             self.setStatus("finalizing upstream...", .{});
             return defer_quit;
         }
-        if (!isBackgroundRemoteKind(pending.kind)) return false;
+        if (!pending.kind.isRemote()) return false;
         if (!self.state.action_control.isActive(pending.generation)) return false;
         if (defer_quit) self.state.quit_after_remote_terminal = true;
         if (self.state.action_control.requestCancel(pending.generation)) {
@@ -750,6 +751,17 @@ pub const Controller = struct {
                         status.set("switched branch: {s} -> {s}; could not clear reviewed marks", .{ result.old_branch, result.new_branch });
                 }
             },
+            .stopped => |stop| {
+                if (live) {
+                    // Revalidation clears page-local diagnostics. Keep the active
+                    // caller's stop notice visible until the next user input.
+                    const status = if (owner.origin.page_id == self.active_page)
+                        self.shell_status
+                    else
+                        self.branchStatus(owner.origin.page_id);
+                    status.set("branch switch {s}", .{stop.message()});
+                }
+            },
             .failed, .failed_static => |message| {
                 if (live) {
                     self.branchStatus(owner.origin.page_id).set("branch switch failed: {s}", .{git_ops.trimGitOutput(message)});
@@ -1253,7 +1265,7 @@ pub const Controller = struct {
     }
 
     fn beginRemoteControl(self: Controller, pending: app_actions.PendingAction) void {
-        std.debug.assert(isBackgroundRemoteKind(pending.kind));
+        std.debug.assert(pending.kind.isRemote());
         self.state.canceling_generation = null;
         self.state.quit_after_remote_terminal = false;
         self.state.action_control.begin(pending.generation);
@@ -1368,13 +1380,6 @@ pub const Controller = struct {
         self.setStatus("{s}; {s}", .{ warning, message });
     }
 };
-
-fn isBackgroundRemoteKind(kind: app_actions.ActionKind) bool {
-    return switch (kind) {
-        .push, .pull, .fetch => true,
-        else => false,
-    };
-}
 
 fn remoteOutcomeUnknown(failure: git_remote.RemoteFailure) bool {
     return failure == .outcome_unknown or failure == .canceled_outcome_unknown or failure == .timed_out_outcome_unknown;

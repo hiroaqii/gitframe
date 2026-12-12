@@ -47,6 +47,7 @@ pub const KeyContext = struct {
     remote_error_mode: bool = false,
     remote_error_interactive: bool = false,
     remote_action_cancelable: bool = false,
+    local_action_generation: ?u64 = null,
     active_selection_gesture: bool = false,
     command_line_active: bool = false,
     repository_command_available: bool = false,
@@ -207,6 +208,10 @@ pub fn keyToMsg(context: KeyContext, key: chasen.Key) ?app_message.Msg {
     if (context.branch_switch_mode) return branchSwitchKeyToMsg(context, key);
     if (context.remote_error_mode) return remoteErrorKeyToMsg(key, context.remote_error_interactive);
     if (context.commit_panel_mode) return commitPanelKeyToMsg(key);
+    return mainViewKeyToMsg(context, key);
+}
+
+fn mainViewKeyToMsg(context: KeyContext, key: chasen.Key) ?app_message.Msg {
     if (context.active_page == .history and context.history.loading) {
         const routing_key = normalRoutingKey(key);
         if (pageForKey(context.keymap, routing_key)) |target| return .{ .switch_page = target };
@@ -241,6 +246,14 @@ pub fn keyToMsg(context: KeyContext, key: chasen.Key) ?app_message.Msg {
         return .request_branch_switch;
     };
 
+    return pageKeyToMsg(context, routing_key, isLogicalColon(key));
+}
+
+fn pageKeyToMsg(
+    context: KeyContext,
+    routing_key: chasen.Key,
+    logical_colon: bool,
+) ?app_message.Msg {
     // Repository configured actions claim the canonical logical key even
     // when their current precondition or page handler returns no message.
     // Only a truly unclaimed colon may open the local command session.
@@ -252,7 +265,7 @@ pub fn keyToMsg(context: KeyContext, key: chasen.Key) ?app_message.Msg {
     }
     if (context.active_page == .repository and
         context.repository_command_available and
-        isLogicalColon(key))
+        logical_colon)
     {
         return .{ .command_line = .open };
     }
@@ -267,11 +280,22 @@ pub fn keyToMsg(context: KeyContext, key: chasen.Key) ?app_message.Msg {
         }
     }
     if (context.active_page == .history) {
-        if (history_input.keyToMsg(context.history, routing_key)) |msg| return .{ .history = msg };
+        if (history_input.keyToMsg(context.history, routing_key)) |msg| {
+            // An idle picker also emits cancel_draft. Only a real draft or a
+            // previous diff to return to takes precedence over stopping Git.
+            const idle = msg == .cancel_draft and !context.history.has_range_anchor and
+                !context.history.return_to_accepted;
+            if (!idle or context.local_action_generation == null) return .{ .history = msg };
+        }
     }
     if (context.active_page == .compare) {
         if (compare_input.keyToMsg(context.compare, routing_key)) |msg| {
             return .{ .compare = msg };
+        }
+    }
+    if (routing_key.matches(chasen.Key.escape, .{})) {
+        if (context.local_action_generation) |owner| {
+            return .{ .cancel_local_action = owner };
         }
     }
     if (routing_key.codepoint == 'q' and !key_input.hasCommandModifier(routing_key)) return app_message.Msg.quit;
@@ -1431,6 +1455,43 @@ test "keyToMsg maps pull confirmation keys" {
     try std.testing.expectEqual(app_message.Msg.cancel_pull, keyToMsg(.{ .pull_confirmation_mode = true }, .{ .codepoint = chasen.Key.escape }).?);
     try std.testing.expectEqual(app_message.Msg.cancel_pull, keyToMsg(.{ .pull_confirmation_mode = true }, .{ .codepoint = 'q' }).?);
     try std.testing.expectEqual(@as(?app_message.Msg, null), keyToMsg(.{ .pull_confirmation_mode = true }, .{ .codepoint = 'U' }));
+}
+
+test "local action Escape is a fallback after prompts, selections and history navigation" {
+    const esc: chasen.Key = .{ .codepoint = chasen.Key.escape };
+    const cancel: app_message.Msg = .{ .cancel_local_action = 9 };
+    for ([_]page.Id{ .changes, .repository, .history, .compare }) |id| {
+        const idle: KeyContext = .{ .active_page = id, .local_action_generation = 9 };
+        try expectMsg(cancel, keyToMsg(idle, esc).?);
+        try expectMsg(.quit, keyToMsg(idle, .{ .codepoint = 'q' }).?);
+    }
+    var input: KeyContext = .{ .local_action_generation = 9 };
+    input.commit_panel_mode = true;
+    try expectMsg(.cancel_commit_panel, keyToMsg(input, esc).?);
+    try expectMsg(.{ .commit_panel_insert = 'q' }, keyToMsg(input, .{ .codepoint = 'q' }).?);
+    input.commit_panel_mode = false;
+    input.help_mode = true;
+    try expectMsg(.close_help, keyToMsg(input, esc).?);
+    input.help_mode = false;
+    input.changes.search_mode = true;
+    try expectMsg(changesMsg(.cancel_search), keyToMsg(input, esc).?);
+    input.changes.search_mode = false;
+    input.changes.search_query_len = 1;
+    try expectMsg(changesMsg(.clear_search), keyToMsg(input, esc).?);
+    input.changes.search_query_len = 0;
+    input.changes.selection_owner = .keyboard_line;
+    try expectMsg(changesMsg(.{ .selection_action = .clear }), keyToMsg(input, esc).?);
+
+    input.active_page = .history;
+    input.history.picker_ready = true;
+    try expectMsg(cancel, keyToMsg(input, esc).?);
+    input.history.has_range_anchor = true;
+    try expectMsg(.{ .history = .cancel_draft }, keyToMsg(input, esc).?);
+    input.history.has_range_anchor = false;
+    input.history.return_to_accepted = true;
+    try expectMsg(.{ .history = .cancel_draft }, keyToMsg(input, esc).?);
+    input.history.loading = true;
+    try expectMsg(.{ .history = .cancel_load }, keyToMsg(input, esc).?);
 }
 
 test "remote cancel Escape takes priority while a background action is active" {

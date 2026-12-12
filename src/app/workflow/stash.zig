@@ -12,6 +12,7 @@ const repo_session = @import("../repo_session.zig");
 const lifecycle = @import("action_lifecycle.zig");
 const load = @import("../load.zig");
 const load_state = @import("../load_state.zig");
+const git_operations = @import("../../git/operations.zig");
 const git_command = @import("../../git/command.zig");
 const local = @import("local.zig");
 
@@ -230,17 +231,86 @@ pub const Controller = struct {
         self.cancel(ctx.allocator());
     }
 
-    pub fn finishSelection(self: Controller, allocator: std.mem.Allocator, finished: *actions.StashSelectionFinished) ?Finish {
-        const snapshot = finished.confirmation.snapshot;
+    fn accept(
+        self: Controller,
+        allocator: std.mem.Allocator,
+        pending: actions.PendingAction,
+        snapshot: stash.Snapshot,
+        operation: git_operations.OperationResult,
+    ) ?Finish {
         const same_repo = self.matchesRepo(snapshot);
-        const terminal = switch (self.lifecycle.finishExact(allocator, finished.pending, snapshot.repo_root, if (same_repo) self.current_changes_root else null)) {
+        const terminal = switch (self.lifecycle.finishExact(
+            allocator,
+            pending,
+            snapshot.repo_root,
+            if (same_repo) self.current_changes_root else null,
+        )) {
             .rejected => return null,
             .accepted => |accepted| accepted,
         };
         const active = terminal.target == .current_changes;
-        const applied = if (same_repo) self.operations.applyAcceptedOutcome(allocator, .{ .stash = .{ .repo_root = snapshot.repo_root } }, active) else operations.OutcomeApply{};
-        var outcome = Finish{ .intent = .{ .pending = finished.pending, .active_matches = active, .reload = applied.reload } };
-        if (!active) return outcome;
+        if (operation == .stopped) {
+            // The fence already queued a fresh read. Do not reopen the old
+            // catalog or change any marks based on an unknown Git result.
+            if (active) self.status.set("stash {s}", .{operation.stopped.message()});
+            return null;
+        }
+        const applied = if (same_repo)
+            self.operations.applyAcceptedOutcome(allocator, .{
+                .stash = .{ .repo_root = snapshot.repo_root },
+            }, active)
+        else
+            operations.OutcomeApply{};
+        return .{ .intent = .{
+            .pending = pending,
+            .active_matches = active,
+            .reload = applied.reload,
+        } };
+    }
+
+    fn reportInterruptedInspection(
+        self: Controller,
+        allocator: std.mem.Allocator,
+        operation: git_operations.OperationResult,
+        stop: git_operations.Stop,
+        outcome: *Finish,
+    ) void {
+        const note = if (stop == .unconfirmed)
+            "Verification may still be running. Inspect processes and Stashes"
+        else
+            "Verification canceled. Inspect Stashes";
+        switch (operation) {
+            .ok => self.status.set("stash command succeeded. {s}", .{note}),
+            .failed, .failed_static => |detail| {
+                self.status.set("stash failed. {s}", .{note});
+                outcome.error_message = std.fmt.allocPrint(
+                    allocator,
+                    "{s}\n\n{s}",
+                    .{ detail, note },
+                ) catch null;
+            },
+            .stopped => unreachable,
+        }
+    }
+
+    pub fn finishSelection(
+        self: Controller,
+        allocator: std.mem.Allocator,
+        finished: *actions.StashSelectionFinished,
+    ) ?Finish {
+        const snapshot = finished.confirmation.snapshot;
+        const operation = finished.result.operation;
+        var outcome = self.accept(
+            allocator,
+            finished.pending,
+            snapshot,
+            operation,
+        ) orelse return null;
+        if (!outcome.intent.active_matches) return outcome;
+        if (finished.result.inspection_stop) |stop| {
+            self.reportInterruptedInspection(allocator, operation, stop, &outcome);
+            return outcome;
+        }
         const dropping = finished.confirmation.action == .drop;
         if (dropping or finished.result.refreshed_catalog != null) {
             const owned_snapshot = snapshot.clone(allocator) catch null;
@@ -265,7 +335,8 @@ pub const Controller = struct {
             }
         }
         if (dropping) {
-            switch (finished.result.operation) {
+            switch (operation) {
+                .stopped => unreachable,
                 .ok => self.status.set("stash dropped; inspect Stashes", .{}),
                 .failed, .failed_static => |detail| {
                     self.status.set("stash drop failed; inspect the refreshed list", .{});
@@ -274,7 +345,8 @@ pub const Controller = struct {
             }
             return outcome;
         }
-        switch (finished.result.operation) {
+        switch (operation) {
+            .stopped => unreachable,
             .ok => self.status.set("stash applied; stash retained", .{}),
             .failed, .failed_static => |detail| {
                 self.status.set("stash apply failed; stash retained", .{});
@@ -301,19 +373,27 @@ pub const Controller = struct {
     }
 
     /// The caller owns/deinitializes the result, including stale terminals.
-    pub fn finish(self: Controller, allocator: std.mem.Allocator, finished: *const actions.CreateStashFinished) ?Finish {
-        const same_repo = self.matchesRepo(finished.snapshot);
-        const terminal = switch (self.lifecycle.finishExact(allocator, finished.pending, finished.snapshot.repo_root, if (same_repo) self.current_changes_root else null)) {
-            .rejected => return null,
-            .accepted => |accepted| accepted,
-        };
-        const active = terminal.target == .current_changes;
-        const applied = if (same_repo) self.operations.applyAcceptedOutcome(allocator, .{ .stash = .{ .repo_root = finished.snapshot.repo_root } }, active) else operations.OutcomeApply{};
-        var outcome = Finish{ .intent = .{ .pending = finished.pending, .active_matches = active, .reload = applied.reload } };
-        if (!active) return outcome;
+    pub fn finish(
+        self: Controller,
+        allocator: std.mem.Allocator,
+        finished: *const actions.CreateStashFinished,
+    ) ?Finish {
+        const operation = finished.result.operation;
+        var outcome = self.accept(
+            allocator,
+            finished.pending,
+            finished.snapshot,
+            operation,
+        ) orelse return null;
+        if (!outcome.intent.active_matches) return outcome;
+        if (finished.result.inspection_stop) |stop| {
+            self.reportInterruptedInspection(allocator, operation, stop, &outcome);
+            return outcome;
+        }
         const saved: ?[]const u8 = finished.result.saved_oid;
         const saved_text: []const u8 = saved orelse "unknown";
-        switch (finished.result.operation) {
+        switch (operation) {
+            .stopped => unreachable,
             .ok => self.status.set("stash created: {s} ({s})", .{ finished.scope.label(), saved_text[0..@min(12, saved_text.len)] }),
             .failed, .failed_static => |detail| {
                 self.status.set("stash failed; saved stash: {s}", .{if (saved) |oid| oid[0..@min(12, oid.len)] else "not identified"});

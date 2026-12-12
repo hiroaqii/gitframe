@@ -80,6 +80,16 @@ Press `?` for the current view's controls, or `q` to quit from a main view.
 Prompts and dialogs show their own controls; `Esc` closes or cancels the
 current interaction.
 
+If a local Git operation is waiting on a hook or filter, press `Esc` in
+the main view to stop it and keep using GitFrame. Close any prompt or
+selection first. Pressing `q` in the main view stops Git and quits.
+Local operations have no automatic timeout. After a stop request, GitFrame
+gives Git and its child processes one second to exit before forcing a stop.
+
+Canceling cannot undo changes Git has already made. Wait for the view to
+refresh and check the index, branch, or stash before retrying. If GitFrame
+cannot confirm that Git stopped, check for running processes first.
+
 ### Review, stage, and commit
 
 1. Select a file with `j` / `k` or the arrow keys to inspect its diff.

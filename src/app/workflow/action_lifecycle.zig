@@ -19,6 +19,7 @@ const spinner_interval_ns = 120 * std.time.ns_per_ms;
 pub const ActionRuntime = struct {
     pending: ?PendingOwner = null,
     generation_value: u64 = 0,
+    local_stop: std.atomic.Value(u64) = .init(0),
     spinner_tick: u8 = 0,
     spinner_timer: union(enum) { stopped, running: u64, failed: u64 } = .stopped,
 
@@ -37,6 +38,16 @@ pub const View = struct {
     pub fn acceptedPending(self: View) ?app_actions.PendingAction {
         const owner = self.runtime.pending orelse return null;
         return if (owner.phase == .accepted) owner.token else null;
+    }
+
+    pub fn localGeneration(self: View) ?u64 {
+        const pending = self.acceptedPending() orelse return null;
+        return if (pending.kind.isRemote()) null else pending.generation;
+    }
+
+    pub fn localCanceling(self: View) bool {
+        const owner = self.localGeneration() orelse return false;
+        return self.runtime.local_stop.load(.acquire) == owner;
     }
 
     pub fn generation(self: View) u64 {
@@ -113,12 +124,23 @@ pub const Controller = struct {
     pub fn prepare(self: Controller, kind: app_actions.ActionKind) PreparedLaunch {
         if (self.view().hasPending()) @panic("action prepare requires an idle runtime");
         self.runtime.generation_value +%= 1;
+        if (self.runtime.generation_value == 0) self.runtime.generation_value = 1;
+        self.runtime.local_stop.store(0, .release);
         const pending_action: app_actions.PendingAction = .{
             .generation = self.runtime.generation_value,
             .kind = kind,
+            .local_stop = if (kind.isRemote()) null else &self.runtime.local_stop,
         };
         self.runtime.pending = .{ .token = pending_action, .phase = .preparing };
         return .{ .pending = pending_action };
+    }
+
+    /// Keep the accepted task and mutation fence until its exact terminal.
+    /// A queued task must still run and report that it never launched Git.
+    pub fn cancelLocal(self: Controller, generation: u64) void {
+        const owner = self.view().localGeneration() orelse return;
+        if (generation != owner) return;
+        self.runtime.local_stop.store(owner, .release);
     }
 
     pub fn rejectSpawn(self: Controller, prepared: PreparedLaunch) void {
@@ -332,4 +354,25 @@ test "ActionState cancels only exact preparing owner" {
     const accepted = harness.controller().acceptSpawn(std.testing.allocator, accepted_prepared);
     try std.testing.expect(harness.runtime.view().isAccepted(accepted.pending));
     try std.testing.expect(harness.finish(accepted.pending));
+}
+
+test "ActionState scopes local cancellation to an accepted nonzero generation" {
+    var harness: UnitHarness = .{};
+    harness.runtime.generation_value = std.math.maxInt(u64);
+    const actions = harness.controller();
+    const prepared = actions.prepare(.switch_branch);
+    const view = prepared.pending.cancellation().?;
+    try std.testing.expectEqual(1, view.generation);
+    actions.cancelLocal(view.generation);
+    try std.testing.expect(!view.requested());
+    const owner = actions.acceptSpawn(std.testing.allocator, prepared).pending;
+    actions.cancelLocal(view.generation);
+    try std.testing.expect(view.requested());
+    try std.testing.expect(harness.finish(owner));
+
+    const remote = actions.acceptSpawn(std.testing.allocator, actions.prepare(.fetch)).pending;
+    try std.testing.expect(remote.cancellation() == null);
+    actions.cancelLocal(remote.generation);
+    try std.testing.expect(!actions.view().localCanceling());
+    try std.testing.expect(harness.finish(remote));
 }

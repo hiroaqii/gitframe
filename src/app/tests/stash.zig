@@ -290,6 +290,42 @@ test "stash confirmation survives auto reload, revalidates targets and refreshes
     try std.testing.expectEqual(@as(usize, 3), ctx.pendingTaskCount());
 }
 
+test "stash verification cancellation preserves a known command result and reloads" {
+    const allocator = std.testing.allocator;
+    for ([_]bool{ true, false }) |succeeded| {
+        var harness = try Harness.init();
+        defer harness.deinit();
+        const app = &harness.app;
+        var ctx: chasen.testing.TestCtx(message.Msg) = undefined;
+        ctx.init(allocator, std.testing.io);
+        defer ctx.deinit();
+        try app.update(.{ .stash = .open }, &ctx.ctx);
+        try app.update(.{ .stash = .confirm }, &ctx.ctx);
+        var task = ctx.takeTask(0).?;
+        defer task.deinit();
+        var result = try task.fail(error.ConcurrencyUnavailable);
+        result.action_finished.create_stash.result = .{
+            .operation = if (succeeded) .ok else .{ .failed_static = "save refused" },
+            .inspection_stop = .before_update,
+        };
+        try app.update(result, &ctx.ctx);
+        try std.testing.expect(!app.action_runtime.view().hasPending());
+        try std.testing.expect(ctx.pendingTaskCount() > 0);
+        try std.testing.expectEqual(!succeeded, app.overlay.isRemoteError());
+        if (succeeded) {
+            try std.testing.expectEqualStrings(
+                "stash command succeeded. Verification canceled. Inspect Stashes",
+                app.pages.changes.status.text(),
+            );
+        } else {
+            try std.testing.expectEqualStrings(
+                "save refused\n\nVerification canceled. Inspect Stashes",
+                app.remote_workflow.remote_error_message.?,
+            );
+        }
+    }
+}
+
 test "stash queued task owns its snapshot after dialog close and cleans undelivered results" {
     const allocator = std.testing.allocator;
     var harness = try Harness.init();

@@ -241,6 +241,7 @@ fn remoteWorkflow(app: *App) workflow_remote.Controller {
             .compare => origins.compare(),
         },
         .repository_status = &app.pages.repository.status,
+        .shell_status = &app.status,
         .history_status = &app.pages.history.status,
         .compare_status = &app.pages.compare.status,
         .effect_snapshot = origins.snapshot,
@@ -2197,7 +2198,9 @@ test "History and Compare branch switch terminals keep caller intent and retire 
     var roots = try TestRepoPair.init();
     defer roots.deinit();
     for ([_]page.Id{ .history, .compare }) |owner| {
-        for ([_]bool{ true, false }) |success| {
+        const Terminal = enum { switched, failed, canceled };
+        for ([_]Terminal{ .switched, .failed, .canceled }) |terminal| {
+            const success = terminal == .switched;
             var app: App = .{
                 .allocator = allocator,
                 .active_page = owner,
@@ -2272,14 +2275,25 @@ test "History and Compare branch switch terminals keep caller intent and retire 
                 .repo_root = try allocator.dupe(u8, roots.a),
                 .old_branch = try allocator.dupe(u8, "main"),
                 .new_branch = try allocator.dupe(u8, "feature"),
-                .result = if (success) .ok else .{ .failed_static = "checkout refused" },
+                .result = switch (terminal) {
+                    .switched => .ok,
+                    .failed => .{ .failed_static = "checkout refused" },
+                    .canceled => .{ .stopped = .during_update },
+                },
             } } }, &ctx.ctx);
             try std.testing.expectEqual(owner, app.active_page);
             try std.testing.expect(app.pages.changes.activation.currentIdentity() == null);
             try std.testing.expect(!app.action_runtime.view().hasPending());
             try std.testing.expect(diff.selection_owner == .none);
             try std.testing.expect(if (success) app.screen_transition == .waiting else app.screen_transition == .idle);
-            if (!success) {
+            if (terminal == .canceled) {
+                try std.testing.expect(!app.overlay.isRemoteError());
+                try std.testing.expect(std.mem.indexOf(
+                    u8,
+                    app.status.text(),
+                    "branch switch canceled. Changes may remain",
+                ) != null);
+            } else if (!success) {
                 try std.testing.expectEqual(owner, app.overlay.owner_page.?);
                 try std.testing.expectEqualStrings("checkout refused", app.remote_workflow.remote_error_message.?);
             }
@@ -2369,7 +2383,12 @@ test "History and Compare branch switch terminals keep caller intent and retire 
                 try std.testing.expectEqualStrings("refs/heads/main", compare.base_target.?.full_ref);
                 try std.testing.expect(compare.diff.reload_anchor == null);
             }
-            if (!success and owner == .compare) try std.testing.expect(app.overlay.isRemoteError());
+            if (terminal == .failed and owner == .compare) {
+                try std.testing.expect(app.overlay.isRemoteError());
+            }
+            if (terminal == .canceled) {
+                try std.testing.expect(std.mem.indexOf(u8, app.status.text(), "canceled") != null);
+            }
         }
     }
 }

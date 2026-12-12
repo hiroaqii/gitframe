@@ -172,6 +172,7 @@ pub const Msg = union(enum) {
     git_action_spinner_tick: u64,
     git_action_spinner_timer_failed: u64,
     cancel_remote_action,
+    cancel_local_action: u64,
     quit,
 
     pub fn loadFinished(inner: LoadFinished) Msg {
