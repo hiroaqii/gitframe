@@ -1690,6 +1690,11 @@ fn expectProcessGone(io: std.Io, pid: std.posix.pid_t) !void {
     return error.ProcessStillExists;
 }
 
+pub const testing = if (builtin.is_test) struct {
+    pub const readPid = readTestPid;
+    pub const expectPidGone = expectProcessGone;
+} else struct {};
+
 test "process group controlled ordinary capture preserves existing result ownership" {
     try requireControlledProcessTest();
 
