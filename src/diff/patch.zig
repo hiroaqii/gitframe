@@ -10,10 +10,13 @@ pub const HunkPatchError = error{
     OutOfMemory,
 };
 
+pub const Direction = enum { stage, unstage };
+
 pub fn formatSingleHunkPatch(
     allocator: std.mem.Allocator,
     file: diff_parser.FileDiff,
     hunk_index: usize,
+    direction: Direction,
 ) HunkPatchError![]u8 {
     try validateSupportedFile(file);
     if (hunk_index >= file.hunks.len) return error.InvalidHunk;
@@ -24,7 +27,7 @@ pub fn formatSingleHunkPatch(
 
     if (file.header.len > 0) try appendLine(&out, allocator, file.header);
     for (file.metadata) |line| try appendLine(&out, allocator, line);
-    try appendHunkHeader(&out, allocator, file.hunks[hunk_index]);
+    try appendHunkHeader(&out, allocator, file.hunks[hunk_index], direction);
     for (file.hunks[hunk_index].lines) |line| try appendHunkLine(&out, allocator, line);
 
     return out.toOwnedSlice(allocator);
@@ -66,22 +69,28 @@ fn hasCopyMetadata(file: diff_parser.FileDiff) bool {
     return false;
 }
 
-fn appendHunkHeader(out: *std.ArrayList(u8), allocator: std.mem.Allocator, hunk: diff_parser.Hunk) HunkPatchError!void {
-    const line = if (hunk.section.len > 0)
-        try std.fmt.allocPrint(
-            allocator,
-            "@@ -{d},{d} +{d},{d} @@ {s}\n",
-            .{ hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count, hunk.section },
-        )
-    else
-        try std.fmt.allocPrint(
-            allocator,
-            "@@ -{d},{d} +{d},{d} @@\n",
-            .{ hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count },
-        );
-    defer allocator.free(line);
-
-    try out.appendSlice(allocator, line);
+fn appendHunkHeader(
+    out: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+    hunk: diff_parser.Hunk,
+    direction: Direction,
+) HunkPatchError!void {
+    // Git starts its search at the result position. An isolated hunk has none
+    // of the preceding edits, so anchor both ranges to the index. Empty ranges
+    // name the preceding line, while nonempty ranges name their first line.
+    const old_offset: u32 = @intFromBool(hunk.old_count != 0);
+    const new_offset: u32 = @intFromBool(hunk.new_count != 0);
+    const preceding = switch (direction) {
+        .stage => std.math.sub(u32, hunk.old_start, old_offset),
+        .unstage => std.math.sub(u32, hunk.new_start, new_offset),
+    } catch return error.InvalidHunk;
+    const old_start = std.math.add(u32, preceding, old_offset) catch return error.InvalidHunk;
+    const new_start = std.math.add(u32, preceding, new_offset) catch return error.InvalidHunk;
+    try out.print(allocator, "@@ -{d},{d} +{d},{d} @@", .{
+        old_start, hunk.old_count, new_start, hunk.new_count,
+    });
+    if (hunk.section.len > 0) try out.append(allocator, ' ');
+    try appendLine(out, allocator, hunk.section);
 }
 
 fn appendHunkLine(out: *std.ArrayList(u8), allocator: std.mem.Allocator, line: diff_parser.DiffLine) HunkPatchError!void {
@@ -119,7 +128,7 @@ test "formatSingleHunkPatch reconstructs a modified hunk with newline terminator
     const document = try diff_parser.parse(std.testing.allocator, text);
     defer document.deinit(std.testing.allocator);
 
-    const patch = try formatSingleHunkPatch(std.testing.allocator, document.files[0], 1);
+    const patch = try formatSingleHunkPatch(std.testing.allocator, document.files[0], 1, .stage);
     defer std.testing.allocator.free(patch);
 
     try std.testing.expectEqualStrings(
@@ -151,7 +160,7 @@ test "formatSingleHunkPatch preserves hunk metadata lines" {
     const document = try diff_parser.parse(std.testing.allocator, text);
     defer document.deinit(std.testing.allocator);
 
-    const patch = try formatSingleHunkPatch(std.testing.allocator, document.files[0], 0);
+    const patch = try formatSingleHunkPatch(std.testing.allocator, document.files[0], 0, .stage);
     defer std.testing.allocator.free(patch);
 
     try std.testing.expect(std.mem.endsWith(u8, patch, "\\ No newline at end of file\n"));
@@ -168,7 +177,7 @@ test "raw hunk bytes survive CRLF structure and marker-looking body" {
     defer document.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 2), document.files.len);
     try std.testing.expectEqualStrings("b", document.files[1].new_path.?);
-    const patch = try formatSingleHunkPatch(std.testing.allocator, document.files[0], 0);
+    const patch = try formatSingleHunkPatch(std.testing.allocator, document.files[0], 0, .stage);
     defer std.testing.allocator.free(patch);
     try std.testing.expectEqualStrings(
         "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n" ++
@@ -194,7 +203,10 @@ test "formatSingleHunkPatch rejects incomplete hunks accepted by parser" {
     defer document.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(@as(usize, 1), document.files[0].hunks.len);
-    try std.testing.expectError(error.InvalidHunk, formatSingleHunkPatch(std.testing.allocator, document.files[0], 0));
+    try std.testing.expectError(
+        error.InvalidHunk,
+        formatSingleHunkPatch(std.testing.allocator, document.files[0], 0, .stage),
+    );
 }
 
 test "formatSingleHunkPatch rejects unsupported files" {
@@ -205,7 +217,10 @@ test "formatSingleHunkPatch rejects unsupported files" {
         .metadata = &.{ "old mode 100644", "new mode 100755" },
         .hunks = &.{},
     };
-    try std.testing.expectError(error.UnsupportedFileState, formatSingleHunkPatch(std.testing.allocator, modified, 0));
+    try std.testing.expectError(
+        error.UnsupportedFileState,
+        formatSingleHunkPatch(std.testing.allocator, modified, 0, .stage),
+    );
 
     const added = diff_parser.FileDiff{
         .header = "diff --git a/new.zig b/new.zig",
@@ -214,7 +229,10 @@ test "formatSingleHunkPatch rejects unsupported files" {
         .metadata = &.{ "new file mode 100644", "--- /dev/null", "+++ b/new.zig" },
         .hunks = &.{},
     };
-    try std.testing.expectError(error.UnsupportedFileState, formatSingleHunkPatch(std.testing.allocator, added, 0));
+    try std.testing.expectError(
+        error.UnsupportedFileState,
+        formatSingleHunkPatch(std.testing.allocator, added, 0, .stage),
+    );
 
     const binary = diff_parser.FileDiff{
         .header = "diff --git a/img.png b/img.png",
@@ -224,7 +242,10 @@ test "formatSingleHunkPatch rejects unsupported files" {
         .hunks = &.{},
         .is_binary = true,
     };
-    try std.testing.expectError(error.BinaryFile, formatSingleHunkPatch(std.testing.allocator, binary, 0));
+    try std.testing.expectError(
+        error.BinaryFile,
+        formatSingleHunkPatch(std.testing.allocator, binary, 0, .stage),
+    );
 
     const copied = diff_parser.FileDiff{
         .header = "diff --git a/src/old.zig b/src/new.zig",
@@ -233,5 +254,8 @@ test "formatSingleHunkPatch rejects unsupported files" {
         .metadata = &.{ "similarity index 95%", "copy from src/old.zig", "copy to src/new.zig" },
         .hunks = &.{},
     };
-    try std.testing.expectError(error.UnsupportedFileState, formatSingleHunkPatch(std.testing.allocator, copied, 0));
+    try std.testing.expectError(
+        error.UnsupportedFileState,
+        formatSingleHunkPatch(std.testing.allocator, copied, 0, .stage),
+    );
 }

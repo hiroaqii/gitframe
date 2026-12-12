@@ -467,6 +467,99 @@ test "stdin admission Git mapping keeps writer error with zero-exit warning" {
     }
 }
 
+const HunkCase = struct {
+    index: []const u8,
+    other: []const u8,
+    expected: []const u8,
+    hunk: usize = 0,
+};
+
+fn stageTestFile(dir: std.Io.Dir, contents: []const u8) !void {
+    const io = std.testing.io;
+    try dir.writeFile(io, .{ .sub_path = "a", .data = contents });
+    try runTestGit(io, &.{ "git", "add", "--", "a" }, dir);
+}
+
+fn expectHunkOperation(case: HunkCase, reverse: bool) !void {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try runTestGit(io, &.{ "git", "init", "--initial-branch=main" }, tmp.dir);
+    try stageTestFile(tmp.dir, if (reverse) case.other else case.index);
+    try runTestGit(io, &.{
+        "git",    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-m", "base",
+    }, tmp.dir);
+    if (reverse) try stageTestFile(tmp.dir, case.index);
+    const worktree = if (reverse) case.index else case.other;
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = worktree });
+    var environment = try git_command.LocalGitEnvironment.initFromParent(allocator, null);
+    defer environment.deinit();
+    const context: git_command.DirectoryContext = .{ .cwd = tmp.dir, .environment = &environment };
+    const diff = try git_read.loadDiff(allocator, io, .{
+        .context = context,
+        .kind = .{ .file = .{ .path = "a", .base = if (reverse) .cached else .unstaged } },
+    });
+    defer diff.deinit(allocator);
+    try std.testing.expect(diff == .ok);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const document = try @import("../diff/parser.zig").parse(arena.allocator(), diff.ok);
+    const patch = try @import("../diff/patch.zig").formatSingleHunkPatch(
+        arena.allocator(),
+        document.files[0],
+        case.hunk,
+        if (reverse) .unstage else .stage,
+    );
+    const result = try runOperation(allocator, io, .{
+        .context = context,
+        .kind = if (reverse)
+            .{ .unstage_patch = .{ .patch = patch } }
+        else
+            .{ .stage_patch = .{ .patch = patch } },
+    });
+    defer result.deinit(allocator);
+    try std.testing.expect(result == .ok);
+    try expectIndexBlobForTest(tmp.dir, "a", case.expected);
+    const file = try tmp.dir.readFileAlloc(io, "a", allocator, .limited(4096));
+    defer allocator.free(file);
+    try std.testing.expectEqualStrings(worktree, file);
+}
+
+const hunk_prefix = "h0\nh1\nh2\nh3\nh4\nh5\nh6\nh7\n";
+const hunk_extra = "x0\nx1\nx2\nx3\nx4\nx5\nx6\nx7\n";
+const hunk_before = "a\nb\nc\noff\nd\ne\nf\n";
+const hunk_after = "a\nb\nc\non\nd\ne\nf\n";
+
+test "hunk operations anchor to the index regardless of preceding changes" {
+    inline for (.{ hunk_before, "unique\n" }) |other_block| {
+        const tail = "[B]\n" ++ other_block;
+        const original = hunk_prefix ++ "[A]\n" ++ hunk_before ++ tail;
+        const selected = hunk_prefix ++ "[A]\n" ++ hunk_after ++ tail;
+        const before_b = hunk_prefix ++ "[A]\n" ++ other_block ++ "[B]\n";
+        for ([_]bool{ false, true }) |reverse| {
+            try expectHunkOperation(.{
+                .index = original,
+                .other = selected,
+                .expected = selected,
+            }, reverse);
+            try expectHunkOperation(.{
+                .index = original,
+                .other = hunk_extra ++ selected,
+                .expected = selected,
+                .hunk = 1,
+            }, reverse);
+            try expectHunkOperation(.{
+                .index = hunk_extra ++ before_b ++ hunk_before,
+                .other = before_b ++ hunk_after,
+                .expected = hunk_extra ++ before_b ++ hunk_after,
+                .hunk = 1,
+            }, reverse);
+        }
+    }
+}
+
 test "unstage preserves index units and worktree bytes with unborn or normal HEAD" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;

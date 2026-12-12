@@ -466,7 +466,12 @@ pub const View = struct {
         const mark_key = self.sessionHunkMarkKey(hunk_index) orelse return .stale_source;
         if (self.page.staged_hunks.containsExact(repo_root, path, mark_key)) return .already_staged_hunk;
 
-        const patch = diff_patch.formatSingleHunkPatch(allocator, file, hunk_index) catch |err| switch (err) {
+        const patch = diff_patch.formatSingleHunkPatch(
+            allocator,
+            file,
+            hunk_index,
+            .stage,
+        ) catch |err| switch (err) {
             error.BinaryFile => return .binary_unsupported,
             error.UnsupportedFileState => return .unsupported_file_state,
             error.NoPath => return .no_path,
@@ -522,7 +527,12 @@ pub const View = struct {
         // captured from this presentation. Cached content has no such mark;
         // its accepted result instead requests the existing source-and-aux
         // reload. Completion never re-resolves the then-current cursor.
-        const patch = diff_patch.formatSingleHunkPatch(allocator, file, hunk_index) catch |err| switch (err) {
+        const patch = diff_patch.formatSingleHunkPatch(
+            allocator,
+            file,
+            hunk_index,
+            .unstage,
+        ) catch |err| switch (err) {
             error.BinaryFile => return .binary_unsupported,
             error.UnsupportedFileState => return .unsupported_file_state,
             error.NoPath => return .no_path,
@@ -566,7 +576,12 @@ pub const View = struct {
         };
         const file = bundle.actionSourceFile(origin) orelse return .no_file;
         if (origin_index >= file.hunks.len) return .no_hunk;
-        const patch = diff_patch.formatSingleHunkPatch(allocator, file, origin_index) catch |err| switch (err) {
+        const patch = diff_patch.formatSingleHunkPatch(
+            allocator,
+            file,
+            origin_index,
+            .stage,
+        ) catch |err| switch (err) {
             error.BinaryFile => return .binary_unsupported,
             error.UnsupportedFileState => return .unsupported_file_state,
             error.NoPath => return .no_path,
@@ -607,7 +622,12 @@ pub const View = struct {
             if (self.page.staged_hunks.containsExact(repo_root, path, key)) .{ .remove = key } else .none
         else
             .none;
-        const patch = diff_patch.formatSingleHunkPatch(allocator, file, origin_index) catch |err| switch (err) {
+        const patch = diff_patch.formatSingleHunkPatch(
+            allocator,
+            file,
+            origin_index,
+            .unstage,
+        ) catch |err| switch (err) {
             error.BinaryFile => return .binary_unsupported,
             error.UnsupportedFileState => return .unsupported_file_state,
             error.NoPath => return .no_path,
