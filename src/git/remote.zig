@@ -1785,21 +1785,48 @@ test "remote authentication blocks GUI interaction and bounds a noncooperating c
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "home/gui-attempted", .{}));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "home/interaction-enabled", .{}));
 
-    try writeExecutableRemoteTestScript(io, tmp.dir, "hanging-helper", "#!/bin/sh\n" ++
-        ": > \"$HOME/hanging-helper-invoked\"\n" ++
-        "trap '' TERM\n" ++
-        "while :; do sleep 1; done\n");
-    const hanging_path = try tmp.dir.realPathFileAlloc(io, "hanging-helper", allocator);
-    defer allocator.free(hanging_path);
-    try configureRemoteTestHelper(allocator, io, work, hanging_path);
+    try expectCredentialHelperTimeout(io, tmp.dir, work, &environment.map);
+}
+
+fn expectCredentialHelperTimeout(
+    io: std.Io,
+    dir: std.Io.Dir,
+    work: std.Io.Dir,
+    environment: *const std.process.Environ.Map,
+) !void {
+    const allocator = std.testing.allocator;
+    // Prove TERM is ignored before publishing the PID. Limit the helper's own
+    // lifetime in case the runner fails to stop it. exec keeps the recorded PID.
+    try writeExecutableRemoteTestScript(io, dir, "hanging-helper",
+        \\#!/bin/sh
+        \\trap '' TERM || exit 1
+        \\kill -TERM "$$" || exit 1
+        \\printf '%s\n' "$$" > "$HOME/hanging-helper.pid" || exit 1
+        \\exec sleep 15
+        \\
+    );
+    const path = try dir.realPathFileAlloc(io, "hanging-helper", allocator);
+    defer allocator.free(path);
+    try configureRemoteTestHelper(allocator, io, work, path);
+
+    // This deadline includes cold Git startup. Check helper exit separately.
     const deadline = std.Io.Clock.Timestamp.fromNow(io, .{
-        .raw = .fromMilliseconds(250),
+        .raw = .fromSeconds(3),
         .clock = .awake,
     });
-    var timed_out = runBackgroundCredentialFill(allocator, io, work, &environment.map, .{ .deadline = deadline });
-    defer timed_out.deinit();
-    try std.testing.expect(timed_out == .timed_out);
-    try tmp.dir.access(io, "home/hanging-helper-invoked", .{});
+    var result = runBackgroundCredentialFill(allocator, io, work, environment, .{
+        .deadline = deadline,
+    });
+    defer result.deinit();
+
+    const pid = process_runner.testing.readPid(dir, io, "home/hanging-helper.pid") catch |err| {
+        if (err == error.FileNotFound) return error.CredentialHelperNotReady;
+        return err;
+    };
+    if (pid <= 1) return error.InvalidCredentialHelperPid;
+    try std.testing.expectEqual(.timed_out, std.meta.activeTag(result));
+    try std.testing.expectEqual(process_runner.SpawnPhase.started, result.timed_out);
+    try process_runner.testing.expectPidGone(io, pid);
 }
 
 test "remote authentication uses a DBus cached libsecret-equivalent helper without GUI discovery" {
