@@ -300,8 +300,16 @@ fn runGitApplyCached(
     patch: []const u8,
     direction: HunkDirection,
 ) git_command.Error!OperationResult {
+    // diff.context may be zero. The full-blob check above makes an insertion
+    // without context safe; do not let Git infer that it belongs at EOF.
     const common = [_][]const u8{
-        "git", "--no-replace-objects", "apply", "--cached", "--whitespace=nowarn",
+        "git",
+        "--no-replace-objects",
+        "apply",
+        "--cached",
+        "--unidiff-zero",
+        "--no-ignore-whitespace",
+        "--whitespace=nowarn",
     };
     const argv: []const []const u8 = switch (direction) {
         .stage => &(common ++ [_][]const u8{"-"}),
@@ -557,6 +565,7 @@ const HunkCase = struct {
     hunk: usize = 0,
     concurrent_index: ?[]const u8 = null,
     replacement: ?[]const u8 = null,
+    context_lines: ?[]const u8 = null,
 };
 
 fn stageTestFile(dir: std.Io.Dir, contents: []const u8) !void {
@@ -572,6 +581,9 @@ fn expectHunkOperation(case: HunkCase, reverse: bool) !void {
     defer tmp.cleanup();
     try runTestGit(io, &.{ "git", "init", "--initial-branch=main" }, tmp.dir);
     try stageTestFile(tmp.dir, if (reverse) case.other else case.index);
+    if (case.context_lines) |count| {
+        try runTestGit(io, &.{ "git", "config", "diff.context", count }, tmp.dir);
+    }
     try runTestGit(io, &.{
         "git",    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
         "commit", "-m", "base",
@@ -699,6 +711,61 @@ test "hunk operations require the full identity of the raw index blob" {
             .other = selected,
             .replacement = "[A]\n" ++ hunk_before ++ tail,
             .expected = selected,
+        }, reverse);
+    }
+}
+
+test "hunk operations respect diff context and file boundaries" {
+    const before = "1\n2\n3\n4\n5\n6\n";
+    const after = "7\n8\n9\n10\n11\n";
+    const cases = [_]struct { index: []const u8, other: []const u8 }{
+        .{ .index = before ++ after, .other = before ++ "insert\n" ++ after },
+        .{ .index = before ++ "remove\n" ++ after, .other = before ++ after },
+        .{ .index = before ++ "old\n" ++ after, .other = before ++ "new\n" ++ after },
+        .{ .index = after, .other = "start\n" ++ after },
+        .{ .index = "start\n" ++ after, .other = after },
+        .{ .index = before, .other = before ++ "end\n" },
+        .{ .index = before ++ "end\n", .other = before },
+    };
+    for ([_]?[]const u8{ "0", "1", "3", null }) |count| {
+        // Exercise both ends separately for zero-context ranges.
+        const zero = std.mem.eql(u8, count orelse "", "0");
+        for (if (zero) &cases else cases[0..3]) |case| {
+            for ([_]bool{ false, true }) |reverse| {
+                try expectHunkOperation(.{
+                    .index = case.index,
+                    .other = case.other,
+                    .expected = case.other,
+                    .context_lines = count,
+                }, reverse);
+            }
+        }
+    }
+    // A replacement hides three initial lines. The selected insertion must
+    // still land after 5 in the real index, without staging that deletion.
+    for ([_]bool{ false, true }) |reverse| {
+        try expectHunkOperation(.{
+            .index = before ++ after,
+            .replacement = "4\n5\n6\n" ++ after,
+            .other = "4\n5\ninsert\n6\n" ++ after,
+            .expected = "1\n2\n3\n4\n5\ninsert\n6\n" ++ after,
+            .context_lines = "0",
+            .hunk = 1,
+        }, reverse);
+        try expectHunkOperation(.{
+            .index = before ++ "remove\n" ++ after,
+            .other = "prefix\n" ++ before ++ after,
+            .expected = before ++ after,
+            .context_lines = "0",
+            .hunk = 1,
+        }, reverse);
+        const external = "external\n" ++ before ++ after;
+        try expectHunkOperation(.{
+            .index = before ++ after,
+            .other = before ++ "insert\n" ++ after,
+            .concurrent_index = external,
+            .expected = external,
+            .context_lines = "0",
         }, reverse);
     }
 }
