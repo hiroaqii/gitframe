@@ -569,6 +569,7 @@ pub const Controller = struct {
     pub fn enterPickerPathInput(self: Controller) void {
         if (!self.state.repo_picker.mode) return;
         self.state.repo_picker.input_mode = .path_input;
+        self.state.repo_picker.path_scroll = .{};
         self.state.repo_picker.invalidatePathDiscovery();
         self.state.pending_repo_path_recent_source = null;
     }
@@ -593,12 +594,26 @@ pub const Controller = struct {
         repo_picker.moveRight(&self.state.repo_picker);
     }
 
-    pub fn movePickerPrevious(self: Controller) void {
-        self.state.repo_picker.list.filter.update(.move_prev);
+    pub fn movePicker(self: Controller, direction: @import("direction.zig").Vertical) void {
+        const picker = &self.state.repo_picker;
+        const filter = &picker.list.filter;
+        const before = filter.list.focusedIndex();
+        filter.update(if (direction == .up) .move_prev else .move_next);
+        if (filter.list.focusedIndex() != before) picker.path_scroll = .{};
     }
 
-    pub fn movePickerNext(self: Controller) void {
-        self.state.repo_picker.list.filter.update(.move_next);
+    pub fn inspectPickerPath(
+        self: Controller,
+        shell_width: u16,
+        direction: @import("direction.zig").Horizontal,
+    ) void {
+        const picker = &self.state.repo_picker;
+        if (!picker.mode or picker.input_mode == .path_input) return;
+        const item = repo_picker.selectedItem(picker, self.state.repo_picker_items.items) orelse
+            return;
+        const scroll = @import("identifier_scroll.zig");
+        const width = scroll.modalWidth(shell_width, repo_picker.dialog_width);
+        picker.path_scroll.move(item.detail, width -| repo_picker.label_col, direction, .label);
     }
 
     pub fn backPicker(self: Controller, allocator: std.mem.Allocator) !void {
@@ -1350,11 +1365,18 @@ test "repo picker opens for a single repository" {
     try std.testing.expectEqual(@as(usize, 1), app.repo_session.repo_picker.list.filter.labels.len);
     try std.testing.expectEqualStrings("repo", app.repo_session.repo_picker.list.filter.labels[0]);
 
+    const picker = &app.repo_session.repo_picker;
+    app.repoSession().inspectPickerPath(80, .right);
+    try std.testing.expectEqual(0, picker.path_scroll.offset.?);
+
     var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 3 });
     try std.testing.expectError(error.OutOfMemory, app.repoSession().refreshPickerFilter(failing.allocator()));
+    try std.testing.expectEqual(0, picker.path_scroll.offset.?);
     try std.testing.expectEqual(@as(usize, 1), app.repo_session.repo_picker_items.items.len);
     try std.testing.expectEqualStrings("repo", app.repo_session.repo_picker_items.items[0].label);
     try std.testing.expectEqualStrings("repo", app.repo_session.repo_picker.list.filter.labels[0]);
+    try app.repoSession().refreshPickerFilter(allocator);
+    try std.testing.expect(picker.path_scroll.offset == null);
 }
 
 test "repo picker removes selected recent entry only" {

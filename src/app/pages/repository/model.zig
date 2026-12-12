@@ -78,6 +78,7 @@ pub const FileSearchState = struct {
     projection_available: bool = false,
     len: usize = 0,
     focused: usize = 0,
+    path_scroll: @import("../../identifier_scroll.zig").Scroll = .{},
     truncated: bool = false,
     no_match: bool = false,
 
@@ -85,13 +86,20 @@ pub const FileSearchState = struct {
         self.projection_available = false;
         self.len = 0;
         self.focused = 0;
+        self.path_scroll = .{};
         self.truncated = false;
         self.no_match = false;
     }
 
     pub fn move(self: *FileSearchState, delta: isize) void {
         if (self.len == 0) return;
-        if (delta < 0) self.focused -|= @intCast(-delta) else self.focused = @min(self.focused +| @as(usize, @intCast(delta)), self.len - 1);
+        const before = self.focused;
+        if (delta < 0) {
+            self.focused -|= @intCast(-delta);
+        } else {
+            self.focused = @min(self.focused +| @as(usize, @intCast(delta)), self.len - 1);
+        }
+        if (self.focused != before) self.path_scroll = .{};
     }
 
     pub fn selectedNode(self: *const FileSearchState) ?usize {
@@ -109,8 +117,13 @@ test "repository file search state clamps focus and reports selected node" {
     state.matches[0] = 4;
     state.matches[1] = 9;
     state.len = 2;
+    state.path_scroll.move("very/long/path", 8, .right, .head);
     state.move(10);
+    try std.testing.expect(state.path_scroll.offset == null);
     try std.testing.expectEqual(@as(usize, 9), state.selectedNode().?);
     state.move(-10);
     try std.testing.expectEqual(@as(usize, 4), state.selectedNode().?);
+    state.path_scroll.move("very/long/path", 8, .right, .head);
+    state.resetResults();
+    try std.testing.expect(state.path_scroll.offset == null);
 }

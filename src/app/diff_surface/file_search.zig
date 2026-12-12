@@ -164,6 +164,7 @@ pub const State = struct {
     mode: bool = false,
     input: prompt.TextInput = .{},
     filter: ui.ListFilter = .{},
+    path_scroll: @import("../identifier_scroll.zig").Scroll = .{},
     candidates: []Candidate = &.{},
     basis: ?Basis = null,
     projection_available: bool = false,
@@ -180,6 +181,7 @@ pub const State = struct {
         self.filter.deinit(allocator);
         allocator.free(self.candidates);
         self.filter = .{};
+        self.path_scroll = .{};
         self.candidates = &.{};
         self.basis = null;
         self.projection_available = false;
@@ -208,7 +210,9 @@ pub const State = struct {
 
     pub fn move(self: *State, delta: isize) void {
         if (!self.projection_available or self.filter.labels.len == 0) return;
+        const before = self.filter.list.focusedIndex();
         self.filter.update(if (delta < 0) .move_prev else .move_next);
+        if (self.filter.list.focusedIndex() != before) self.path_scroll = .{};
     }
 
     /// Resolve one visible filter row through the owned candidate map.
@@ -294,7 +298,9 @@ test "Changes file search publishes and focuses one exact typed candidate" {
     try std.testing.expectEqualStrings("src/b.zig", state.candidateAt(1).?.path_key);
     try std.testing.expect(state.candidateAt(2) == null);
     try std.testing.expectEqual(TargetKind.diff_file, state.focusedCandidate().?.target_kind);
+    state.path_scroll.move("src/a.zig", 6, .left, .tail);
     state.move(1);
+    try std.testing.expect(state.path_scroll.offset == null);
     const focused = state.focusedCandidate().?;
     try std.testing.expectEqual(TargetKind.status_only, focused.target_kind);
     try std.testing.expectEqualStrings("src/b.zig", focused.path_key);
@@ -342,7 +348,9 @@ test "Changes file search unavailable terminal keeps prompt and owns no stale ca
     defer state.deinit(allocator);
     try state.input.insertSlice("main");
     state.publish(allocator, &projection);
+    state.path_scroll.move(state.focusedCandidate().?.path_key, 6, .left, .tail);
     state.markProjectionUnavailable(allocator);
+    try std.testing.expect(state.path_scroll.offset == null);
 
     try std.testing.expect(state.mode);
     try std.testing.expectEqualStrings("main", state.input.slice());

@@ -12,6 +12,7 @@ const builtin = @import("builtin");
 const chasen = @import("chasen");
 
 const app_actions = @import("../actions.zig");
+const branch_picker = @import("../branch_picker.zig");
 const diff_source = @import("../../diff/source.zig");
 const branch_commit_time = @import("../branch_commit_time.zig");
 const effect_origin = @import("../effect_origin.zig");
@@ -508,7 +509,27 @@ pub const Controller = struct {
     pub fn moveBranchSwitchSelection(self: Controller, delta: isize) void {
         const branch_switch = &self.state.branch_switch;
         if (!branch_switch.hasState() or branch_switch.loading or branch_switch.worktree_pending or branch_switch.visibleCount() == 0) return;
-        branch_switch.selected_index = wrapIndex(branch_switch.selected_index, branch_switch.visibleCount(), delta);
+        const next = wrapIndex(branch_switch.selected_index, branch_switch.visibleCount(), delta);
+        if (next != branch_switch.selected_index) branch_switch.resetInspection();
+        branch_switch.selected_index = next;
+    }
+
+    pub fn inspectBranchSwitch(
+        self: Controller,
+        shell_width: u16,
+        direction: @import("../direction.zig").Horizontal,
+    ) void {
+        const state = &self.state.branch_switch;
+        if (!state.hasState() or state.loading or state.worktree_pending) return;
+        const branch = state.selectedItem() orelse return;
+        const width = branch_picker.contentWidth(shell_width);
+        const name_width = branch_picker.nameWidth(width);
+        state.name_scroll.move(branch.localName(), name_width, direction, .head);
+        if (branch.action(state.current_branch) == .open_worktree) {
+            const label_width: u16 = branch_picker.worktree_label.len;
+            const path_width = width -| label_width;
+            state.worktree_scroll.move(branch.worktree_path.?, path_width, direction, .tail);
+        }
     }
 
     pub fn editBranchSwitchQuery(self: Controller, allocator: std.mem.Allocator, edit: app_state.BranchSwitchState.QueryEdit) void {
@@ -860,6 +881,7 @@ pub const Controller = struct {
                 state.branches = branches;
                 state.loading = false;
                 state.selected_index = branchSwitchInitialSelection(branches);
+                state.resetInspection();
             },
             .failed, .failed_static => |message| {
                 status.set("branch list load failed: {s}", .{git_ops.trimGitOutput(message)});

@@ -10,6 +10,7 @@ const drag_auto_scroll = @import("../../drag_auto_scroll.zig");
 const effect_origin = @import("../../effect_origin.zig");
 const compare_page = @import("../compare.zig");
 const compare_input = @import("input.zig");
+const branch_picker = @import("../../branch_picker.zig");
 const committed_diff_navigation = @import("../committed_diff/navigation.zig");
 const committed_diff_coordinator = @import("../committed_diff/coordinator.zig");
 
@@ -90,6 +91,15 @@ pub const Controller = struct {
                 self.page_state.status.set("Could not update Compare base search", .{}),
             .base_picker_previous => self.page_state.base_picker.moveSelection(-1),
             .base_picker_next => self.page_state.base_picker.moveSelection(1),
+            .base_picker_inspect => |dir| {
+                const picker = &self.page_state.base_picker;
+                if (picker.selectedItem()) |item| {
+                    // The page body and the shell content share the same width.
+                    const width = branch_picker.contentWidth(self.layout.width);
+                    const available = width -| @as(u16, branch_picker.base_label.len);
+                    picker.ref_scroll.move(item.full_ref, available, dir, .head);
+                }
+            },
             .choose_base => if (try self.page_state.chooseBasePickerTarget(ctx.allocator())) try self.refresh(ctx),
         }
         return .{};

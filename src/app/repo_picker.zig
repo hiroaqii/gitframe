@@ -4,6 +4,9 @@ const app_prompt = @import("prompt.zig");
 const repo_discovery = @import("../repo/discovery.zig");
 const repo_state = @import("../repo/state.zig");
 
+pub const dialog_width: u16 = 80;
+pub const label_col: u16 = 4;
+
 pub const ItemSource = union(enum) {
     active_repo,
     workspace_repo: usize,
@@ -110,6 +113,7 @@ pub fn refreshFilter(
     items.* = next_items;
     next_items = .empty;
     picker.list.filter = next_filter;
+    picker.path_scroll = .{};
     next_filter = .{};
     previous_filter.deinit(allocator);
     deinitItems(&previous_items, allocator);

@@ -8,6 +8,15 @@ pub const sidebar_header_rows: u16 = 2;
 pub const diff_body_start_row: u16 = diff_render.body_start_row;
 pub const search_marker_gutter_width: u16 = 1;
 
+pub const file_search_label = "Find file: ";
+
+/// A narrow diff pane cannot fit the label and an input tail. Search then
+/// uses the full body, just as it does when the sidebar is hidden.
+pub fn fileSearchWidth(body: u16, sidebar: ?u16) u16 {
+    const pane = body -| (sidebar orelse return body) -| 1;
+    return if (pane < 1 + file_search_label.len + 4) body else pane;
+}
+
 pub fn diffContentWidth(width: u16) u16 {
     return if (width > search_marker_gutter_width) width - search_marker_gutter_width else width;
 }

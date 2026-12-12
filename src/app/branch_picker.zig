@@ -6,12 +6,33 @@ const ui = chasen.ui;
 const draw = @import("draw");
 const theme = @import("theme");
 const key_input = @import("key_input.zig");
+const identifier_scroll = @import("identifier_scroll.zig");
+
+const dialog_width: u16 = 96;
+pub const name_col: u16 = 4;
+pub const worktree_label = "Worktree: ";
+pub const base_label = "Full ref  ";
+
+pub fn contentWidth(shell_width: u16) u16 {
+    return identifier_scroll.modalWidth(shell_width, dialog_width);
+}
+
+pub fn timeWidth(width: u16) u16 {
+    return if (width >= 24) 14 else 0;
+}
+
+pub fn nameWidth(width: u16) u16 {
+    const time = timeWidth(width);
+    const gap: u16 = @intFromBool(time > 0);
+    return width -| name_col -| time -| gap;
+}
 
 pub const InputAction = union(enum) {
     confirm,
     cancel,
     previous,
     next,
+    inspect: @import("direction.zig").Horizontal,
     enter_query,
     leave_query,
     clear_query,
@@ -31,6 +52,7 @@ pub fn keyToAction(context: InputContext, key: chasen.Key) ?InputAction {
     if (key.matches(chasen.Key.enter, .{})) return .confirm;
     if (key.matches(chasen.Key.up, .{})) return .previous;
     if (key.matches(chasen.Key.down, .{})) return .next;
+    if (identifier_scroll.keyDirection(key)) |dir| return .{ .inspect = dir };
     if (context.query_mode) {
         if (key.matches(chasen.Key.tab, .{})) return .leave_query;
         if (key.matches(chasen.Key.backspace, .{})) return .backspace;
@@ -44,12 +66,19 @@ pub fn keyToAction(context: InputContext, key: chasen.Key) ?InputAction {
     return null;
 }
 
-/// Includes the blank line above the footer.
+pub fn drawScrollHint(surface: *chasen.Surface, palette: theme.Palette) !void {
+    const hint = "Shift+Left/Right: scroll";
+    const size = surface.size();
+    if (size.height < 2 or size.width < hint.len) return;
+    try draw.copyClippedTextAt(surface, 0, size.height - 2, hint, palette.style(.muted));
+}
+
+/// Includes the hint line above the footer.
 pub const footer_rows: u16 = 2;
 
 pub fn viewFrame(surface: *chasen.Surface, palette: theme.Palette, title: []const u8) ?ui.Modal.Frame {
     const frame = ui.Modal.frame(surface, .{
-        .dialog_width = @min(surface.size().width, 96),
+        .dialog_width = @min(surface.size().width, dialog_width),
         .dialog_height = @min(surface.size().height, 22),
         .title = title,
         .backdrop = false,

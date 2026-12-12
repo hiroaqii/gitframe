@@ -148,6 +148,9 @@ fn sourceSearchKey(comptime Msg: type, key: chasen.Key) ?Msg {
 }
 
 fn fileSearchKey(comptime Msg: type, key: chasen.Key) ?Msg {
+    if (@import("../../identifier_scroll.zig").keyDirection(key)) |dir| {
+        return payload(Msg, "file_search_inspect", dir);
+    }
     if (key.matches(chasen.Key.escape, .{})) return voidMsg(Msg, "cancel_file_search");
     if (key.matches(chasen.Key.enter, .{})) return voidMsg(Msg, "submit_file_search");
     if (key.matches(chasen.Key.backspace, .{})) return voidMsg(Msg, "file_search_backspace");
@@ -217,6 +220,7 @@ const TestMsg = union(enum) {
     file_search_move_right,
     file_search_previous,
     file_search_next,
+    file_search_inspect: @import("../../direction.zig").Horizontal,
     file_search_insert: u21,
     file_search_paste: []const u8,
 };
@@ -231,6 +235,11 @@ test "repository input routes focus search and file search independently" {
     try std.testing.expectEqual(TestMsg{ .file_search_insert = 'F' }, keyToMsg(TestMsg, .{ .file_search_mode = true }, .{ .codepoint = 'F' }).?);
     try std.testing.expectEqual(TestMsg{ .file_search_insert = 'B' }, keyToMsg(TestMsg, .{ .file_search_mode = true }, .{ .codepoint = 'B' }).?);
     try std.testing.expectEqual(TestMsg.file_search_next, keyToMsg(TestMsg, .{ .file_search_mode = true }, .{ .codepoint = chasen.Key.down }).?);
+    const left = chasen.Key{ .codepoint = chasen.Key.left, .mods = .{ .shift = true } };
+    try std.testing.expectEqual(
+        TestMsg{ .file_search_inspect = .left },
+        keyToMsg(TestMsg, .{ .file_search_mode = true }, left).?,
+    );
     try std.testing.expectEqual(TestMsg.file_search_move_left, keyToMsg(TestMsg, .{ .file_search_mode = true }, .{ .codepoint = chasen.Key.left }).?);
     try std.testing.expectEqual(TestMsg.file_search_move_right, keyToMsg(TestMsg, .{ .file_search_mode = true }, .{ .codepoint = chasen.Key.right }).?);
     try std.testing.expectEqualStrings("needle", pasteToMsg(TestMsg, .{ .source_search_mode = true }, "needle").?.source_search_paste);

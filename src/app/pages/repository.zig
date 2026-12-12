@@ -204,6 +204,7 @@ pub const Msg = union(enum) {
     submit_file_search,
     file_search_previous,
     file_search_next,
+    file_search_inspect: app_direction.Horizontal,
     file_search_backspace,
     file_search_move_left,
     file_search_move_right,
@@ -2026,6 +2027,7 @@ pub const RepositoryPageState = struct {
                     .submit_file_search,
                     .file_search_previous,
                     .file_search_next,
+                    .file_search_inspect,
                     .file_search_backspace,
                     .file_search_move_left,
                     .file_search_move_right,
@@ -2227,6 +2229,15 @@ pub const RepositoryPageState = struct {
             .submit_file_search => file_search_submitted = self.submitFileSearch(body_size),
             .file_search_previous => self.file_search.move(-1),
             .file_search_next => self.file_search.move(1),
+            .file_search_inspect => |dir| {
+                if (self.bundle) |*bundle| {
+                    if (self.file_search.selectedNode()) |index| {
+                        const path = bundle.tree.nodes[index].path;
+                        const width = layout.source_width -| 2;
+                        self.file_search.path_scroll.move(path, width, dir, .head);
+                    }
+                }
+            },
             .file_search_backspace => {
                 self.file_search.input.backspace();
                 self.refreshFileSearch();

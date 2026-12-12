@@ -48,6 +48,7 @@ pub const BasePickerState = struct {
     generation: u64 = 0,
     accepted: ?git_refs.BranchList = null,
     filter: ui.ListFilter = .{},
+    ref_scroll: @import("../identifier_scroll.zig").Scroll = .{},
     query: app_prompt.TextInput = .{},
     input_mode: InputMode = .command,
     render_now_unix: ?i64 = null,
@@ -79,11 +80,13 @@ pub const BasePickerState = struct {
     pub fn moveSelection(self: *BasePickerState, delta: isize) void {
         const len = self.filter.source_indexes.len;
         if (len == 0) return;
+        const before = self.filter.list.focusedIndex();
         if (delta < 0) {
             if (self.filter.list.focusedIndex() == 0) self.filter.list.focus.index = len - 1 else self.filter.update(.move_prev);
         } else if (delta > 0) {
             if (self.filter.list.focusedIndex() + 1 == len) self.filter.list.focus.index = 0 else self.filter.update(.move_next);
         }
+        if (self.filter.list.focusedIndex() != before) self.ref_scroll = .{};
     }
 
     pub fn markStaticFailure(self: *BasePickerState, allocator: std.mem.Allocator, comptime message: []const u8) void {
@@ -215,6 +218,7 @@ pub const BasePickerState = struct {
     fn clearAccepted(self: *BasePickerState, allocator: std.mem.Allocator) void {
         self.filter.deinit(allocator);
         self.filter = .{};
+        self.ref_scroll = .{};
         if (self.accepted) |*list| list.deinit(allocator);
         self.accepted = null;
     }
@@ -231,6 +235,7 @@ pub const BasePickerState = struct {
         try self.prepareFilter(allocator, list, &next_filter, next_query.slice());
         self.filter.deinit(allocator);
         self.filter = next_filter;
+        self.ref_scroll = .{};
         self.query = next_query;
     }
 

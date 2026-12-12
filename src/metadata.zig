@@ -32,7 +32,10 @@ fn fillEscaped(raw: []const u8, storage: []u8) void {
     std.debug.assert(scan.output_len == storage.len);
 }
 
-const Syntax = enum { raw, patch };
+/// A C1 control is shown as two four-cell byte escapes.
+pub const max_escape_cells = 8;
+
+const Projection = enum { raw, patch, inspected };
 
 /// A measurement owns no text. Keep the original clipping budget even when
 /// a wide grapheme or byte escape leaves a gap at the viewport boundary.
@@ -41,7 +44,7 @@ pub const Clip = struct {
     skip: usize,
     budget: u16,
     visible: Measure,
-    syntax: Syntax,
+    projection: Projection,
     before: []const u8 = "",
     after: []const u8 = "",
 
@@ -49,14 +52,17 @@ pub const Clip = struct {
         return init(raw, skip, budget, .raw);
     }
 
-    fn init(raw: []const u8, skip: usize, budget: u16, syntax: Syntax) Clip {
-        const capacity = @as(usize, budget) * 4 + 8;
+    fn init(raw: []const u8, skip: usize, budget: u16, projection: Projection) Clip {
+        const capacity = if (projection == .inspected)
+            std.math.maxInt(usize)
+        else
+            @as(usize, budget) * 4 + max_escape_cells;
         return .{
             .raw = raw,
             .skip = skip,
             .budget = budget,
-            .syntax = syntax,
-            .visible = scanWindow(raw, skip, budget, capacity, null, syntax),
+            .projection = projection,
+            .visible = scanWindow(raw, skip, budget, capacity, null, projection),
         };
     }
 
@@ -64,16 +70,23 @@ pub const Clip = struct {
         return leading(raw, skip, available, .raw);
     }
 
+    /// Budget the inspected identifier by cells alone. A row of joined
+    /// emoji can fit in the window yet exceed the normal byte allowance.
+    pub fn inspected(raw: []const u8, skip: usize, available: u16) Clip {
+        return leading(raw, skip, available, .inspected);
+    }
+
     /// Git may already have quoted some paths in a formatted patch line.
     pub fn patch(line: []const u8, available: u16) Clip {
         return leading(line, 0, available, .patch);
     }
 
-    fn leading(raw: []const u8, skip: usize, available: u16, syntax: Syntax) Clip {
-        const whole = init(raw, skip, available, syntax);
+    fn leading(raw: []const u8, skip: usize, available: u16, projection: Projection) Clip {
+        const whole = init(raw, skip, available, projection);
         if (!whole.visible.clipped) return whole;
+        if (projection == .inspected and available <= max_escape_cells) return whole;
         const result_width = available -| 1;
-        var result = init(raw, skip, result_width, syntax);
+        var result = init(raw, skip, result_width, projection);
         result.after = "…";
         return result;
     }
@@ -99,7 +112,7 @@ pub const Clip = struct {
         const result = try allocator.alloc(u8, len);
         @memcpy(result[0..self.before.len], self.before);
         const body = result[self.before.len..][0..self.visible.output_len];
-        const scan = scanWindow(self.raw, self.skip, self.budget, body.len, body, self.syntax);
+        const scan = scanWindow(self.raw, self.skip, self.budget, body.len, body, self.projection);
         std.debug.assert(scan.output_len == body.len and scan.columns == self.visible.columns);
         @memcpy(result[len - self.after.len ..], self.after);
         return result;
@@ -131,7 +144,7 @@ pub const DisplayWindow = struct {
 };
 
 const EscapedDisplayToken = struct {
-    bytes: [8]u8 = undefined,
+    bytes: [max_escape_cells]u8 = undefined,
     len: usize,
     columns: u16,
     consumed: usize,
@@ -210,7 +223,7 @@ fn scanWindow(
     width: usize,
     output_capacity: usize,
     output: ?[]u8,
-    syntax: Syntax,
+    projection: Projection,
 ) Measure {
     var scan = Scanner{
         .skip = skip_columns,
@@ -226,7 +239,7 @@ fn scanWindow(
         const len = printablePrefixLen(remaining);
         if (len > 0) {
             const printable = remaining[0..len];
-            if (syntax == .patch and std.mem.countScalar(u8, printable, '"') % 2 != 0) {
+            if (projection == .patch and std.mem.countScalar(u8, printable, '"') % 2 != 0) {
                 quoted = !quoted;
             }
             var iter = chasen.text.graphemeIterator(printable);

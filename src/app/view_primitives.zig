@@ -75,6 +75,12 @@ test "metadata display marks only genuinely clipped tree items" {
     try std.testing.expectEqualStrings("            ▾…", folder);
 }
 
+pub fn fileSearchHint(width: u16) []const u8 {
+    const short = "Enter: open  Esc: cancel";
+    const full = short ++ "  Shift+Left/Right: scroll";
+    return if (width >= full.len) full else short;
+}
+
 pub fn scrollCells(scroll: usize) u16 {
     return @intCast(@min(scroll, std.math.maxInt(u16)));
 }

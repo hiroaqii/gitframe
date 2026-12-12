@@ -23,6 +23,7 @@ pub const Msg = union(enum) {
     submit_file_search,
     file_search_previous,
     file_search_next,
+    file_search_inspect: @import("../../direction.zig").Horizontal,
     file_search_backspace,
     file_search_insert: u21,
     /// Borrowed from the synchronous Chasen paste event dispatch.
@@ -113,6 +114,7 @@ pub const Msg = union(enum) {
             .submit_file_search,
             .file_search_previous,
             .file_search_next,
+            .file_search_inspect,
             .file_search_backspace,
             .file_search_insert,
             .file_search_paste,

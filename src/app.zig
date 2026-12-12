@@ -751,8 +751,12 @@ pub const App = struct {
             .repo_picker_backspace => {
                 try self.repoSession().backspacePicker(ctx.allocator());
             },
-            .repo_picker_move_previous => self.repoSession().movePickerPrevious(),
-            .repo_picker_move_next => self.repoSession().movePickerNext(),
+            .repo_picker_move_previous => self.repoSession().movePicker(.up),
+            .repo_picker_move_next => self.repoSession().movePicker(.down),
+            .repo_picker_inspect => |dir| self.repoSession().inspectPickerPath(
+                self.shellLayout().contentSize().width,
+                dir,
+            ),
             .repo_picker_move_left => self.repoSession().movePickerCursorLeft(),
             .repo_picker_move_right => self.repoSession().movePickerCursorRight(),
             .open_help => {
@@ -790,6 +794,10 @@ pub const App = struct {
             .cancel_pull => self.remoteWorkflow().cancelPullConfirmation(ctx.allocator()),
             .branch_switch_move_previous => self.remoteWorkflow().moveBranchSwitchSelection(-1),
             .branch_switch_move_next => self.remoteWorkflow().moveBranchSwitchSelection(1),
+            .branch_switch_inspect => |dir| self.remoteWorkflow().inspectBranchSwitch(
+                self.shellLayout().contentSize().width,
+                dir,
+            ),
             .branch_switch_enter_query => self.remoteWorkflow().editBranchSwitchQuery(ctx.allocator(), .enter),
             .branch_switch_leave_query => self.remoteWorkflow().editBranchSwitchQuery(ctx.allocator(), .leave),
             .branch_switch_clear_query => self.remoteWorkflow().editBranchSwitchQuery(ctx.allocator(), .clear),

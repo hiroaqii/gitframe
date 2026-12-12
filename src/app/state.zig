@@ -307,6 +307,10 @@ pub const BranchSwitchItem = struct {
     tip_committer_unix: ?i64 = null,
     worktree_path: ?[]u8 = null,
 
+    pub fn localName(self: BranchSwitchItem) []const u8 {
+        return git_ref.localBranchName(self.full_ref) orelse self.name;
+    }
+
     pub fn action(self: BranchSwitchItem, current_branch: []const u8) enum { close, checkout, open_worktree } {
         const local_name = git_ref.localBranchName(self.full_ref);
         if (self.current or (local_name != null and std.mem.eql(u8, local_name.?, current_branch))) return .close;
@@ -339,6 +343,8 @@ pub const BranchSwitchState = struct {
     worktree_pending: bool = false,
     selected_index: usize = 0,
     branches: []BranchSwitchItem = &.{},
+    name_scroll: @import("identifier_scroll.zig").Scroll = .{},
+    worktree_scroll: @import("identifier_scroll.zig").Scroll = .{},
     query: app_prompt.TextInput = .{},
     query_mode: bool = false,
     filter: ui.ListFilter = .{},
@@ -372,6 +378,11 @@ pub const BranchSwitchState = struct {
         return &self.branches[self.sourceIndex(self.selected_index) orelse return null];
     }
 
+    pub fn resetInspection(self: *BranchSwitchState) void {
+        self.name_scroll = .{};
+        self.worktree_scroll = .{};
+    }
+
     pub fn editQuery(self: *BranchSwitchState, allocator: std.mem.Allocator, edit: QueryEdit) !void {
         if (!self.hasState() or self.loading or self.worktree_pending) return;
         var next_query = self.query;
@@ -402,6 +413,7 @@ pub const BranchSwitchState = struct {
         self.filter = next_filter;
         self.query = next_query;
         self.selected_index = 0;
+        self.resetInspection();
         if (edit == .clear) self.query_mode = false;
     }
 };

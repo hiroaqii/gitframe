@@ -34,6 +34,7 @@ test {
     _ = @import("app/diff_surface/body_resolver.zig");
     _ = @import("app/git_requests.zig");
     _ = @import("app/git_ops.zig");
+    _ = @import("app/identifier_scroll.zig");
     _ = @import("app/input.zig");
     _ = @import("app/key_input.zig");
     _ = @import("app/load.zig");

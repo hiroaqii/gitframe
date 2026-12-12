@@ -355,6 +355,11 @@ fn repoPickerKeyToMsg(context: KeyContext, key: chasen.Key) ?app_message.Msg {
     if (key.matches(chasen.Key.escape, .{})) return actionToMsg(.cancel_repo_picker);
     if (key.matches(chasen.Key.enter, .{})) return actionToMsg(.submit_repo_picker);
 
+    if (context.repo_picker_input_mode != .path_input) {
+        if (@import("identifier_scroll.zig").keyDirection(key)) |dir| {
+            return .{ .repo_picker_inspect = dir };
+        }
+    }
     switch (context.repo_picker_input_mode) {
         .list => {
             if (key.codepoint == 'q' and !key_input.hasCommandModifier(key)) return actionToMsg(.close_repo_picker);
@@ -435,6 +440,7 @@ fn branchSwitchKeyToMsg(context: KeyContext, key: chasen.Key) ?app_message.Msg {
         .cancel => .cancel_branch_switch,
         .previous => .branch_switch_move_previous,
         .next => .branch_switch_move_next,
+        .inspect => |dir| .{ .branch_switch_inspect = dir },
         .enter_query => .branch_switch_enter_query,
         .leave_query => .branch_switch_leave_query,
         .clear_query => .branch_switch_clear_query,
@@ -1395,6 +1401,10 @@ test "keyToMsg maps repo picker cursor movement" {
     try std.testing.expectEqual(@as(?app_message.Msg, null), keyToMsg(input_context, .{ .codepoint = chasen.Key.up }));
     try std.testing.expectEqual(@as(?app_message.Msg, null), keyToMsg(input_context, .{ .codepoint = chasen.Key.down }));
     const filter_context: KeyContext = .{ .repo_picker_mode = true, .repo_picker_input_mode = .filter };
+    const left: chasen.Key = .{ .codepoint = chasen.Key.left, .mods = .{ .shift = true } };
+    const inspect: app_message.Msg = .{ .repo_picker_inspect = .left };
+    try std.testing.expectEqual(inspect, keyToMsg(filter_context, left).?);
+    try std.testing.expect(keyToMsg(input_context, left) == null);
     try std.testing.expectEqual(app_message.Msg.repo_picker_move_previous, keyToMsg(filter_context, .{ .codepoint = chasen.Key.up }).?);
     try std.testing.expectEqual(app_message.Msg.repo_picker_move_next, keyToMsg(filter_context, .{ .codepoint = chasen.Key.down }).?);
     try std.testing.expectEqual(app_message.Msg.repo_picker_move_previous, keyToMsg(.{ .repo_picker_mode = true }, .{ .codepoint = chasen.Key.up }).?);

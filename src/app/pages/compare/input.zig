@@ -17,6 +17,7 @@ pub const Msg = union(enum) {
     base_picker_backspace,
     base_picker_previous,
     base_picker_next,
+    base_picker_inspect: @import("../../direction.zig").Horizontal,
     choose_base,
 };
 
@@ -56,6 +57,7 @@ fn basePickerKeyToMsg(context: Context, key: chasen.Key) ?Msg {
         .cancel => .close_base_picker,
         .previous => .base_picker_previous,
         .next => .base_picker_next,
+        .inspect => |dir| .{ .base_picker_inspect = dir },
         .enter_query => .base_picker_enter_query,
         .leave_query => .base_picker_leave_query,
         .clear_query => .base_picker_clear_query,
@@ -84,6 +86,8 @@ test "Compare base picker owns modal input" {
     try std.testing.expectEqual(Msg.base_picker_next, keyToMsg(context, .{ .codepoint = 'j' }).?);
 
     context.base_picker_query_mode = true;
+    const left: chasen.Key = .{ .codepoint = chasen.Key.left, .mods = .{ .shift = true } };
+    try std.testing.expectEqual(Msg{ .base_picker_inspect = .left }, keyToMsg(context, left).?);
     for ("qjk/") |codepoint| {
         try std.testing.expectEqual(Msg{ .base_picker_insert = codepoint }, keyToMsg(context, .{ .codepoint = codepoint }).?);
     }

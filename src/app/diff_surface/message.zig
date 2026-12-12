@@ -22,6 +22,7 @@ pub const Msg = union(enum) {
     submit_file_search,
     file_search_previous,
     file_search_next,
+    file_search_inspect: app_direction.Horizontal,
     file_search_backspace,
     file_search_insert: u21,
     /// Borrowed from the synchronous Chasen paste event dispatch.

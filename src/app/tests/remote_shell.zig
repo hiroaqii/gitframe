@@ -1993,7 +1993,12 @@ test "branch switch filter routes text selection and cancellation through the sh
     for ("qjk") |codepoint| try Key.send(&app, &ctx.ctx, codepoint);
     try std.testing.expectEqualStrings("qjk", state.query.slice());
     try std.testing.expectEqual(@as(usize, 2), state.visibleCount());
+    app.terminal_size = .{ .width = 120, .height = 32 };
+    const right: chasen.Key = .{ .codepoint = chasen.Key.right, .mods = .{ .shift = true } };
+    try app.update(app.handleEvent(.{ .key_press = right }).?, &ctx.ctx);
+    try std.testing.expectEqual(0, state.name_scroll.offset.?);
     try Key.send(&app, &ctx.ctx, chasen.Key.down);
+    try std.testing.expect(state.name_scroll.offset == null);
     try std.testing.expectEqualStrings("feature/qjk-two", state.selectedItem().?.name);
     try Key.send(&app, &ctx.ctx, '/');
     try std.testing.expectEqual(@as(usize, 0), state.visibleCount());

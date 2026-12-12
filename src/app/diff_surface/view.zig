@@ -411,8 +411,9 @@ fn viewLoadedDiff(surface: *chasen.Surface, args: ViewArgs, loaded: loaded_diff.
     }
 
     const sidebar_width = layout.sidebarWidth(size.width, args.state.viewer.sidebar_width);
-    const search_pane_width = size.width -| (sidebar_width +| 1);
-    if (args.state.file_search.mode and search_pane_width < file_search_min_pane_width) {
+    if (args.state.file_search.mode and
+        layout.fileSearchWidth(size.width, sidebar_width) == size.width)
+    {
         try drawFileSearch(surface, args.state.file_search, args.palette);
         return;
     }
@@ -1029,8 +1030,8 @@ pub fn drawFileSearch(surface: *chasen.Surface, state: *const file_search.State,
 
     const label_col: u16 = 1;
     const prompt_style = palette.boldStyle(.prompt);
-    draw.copyClippedTextAt(surface, label_col, 0, file_search_label, prompt_style) catch {};
-    const label_width = chasen.text.displayWidth(file_search_label);
+    draw.copyClippedTextAt(surface, label_col, 0, layout.file_search_label, prompt_style) catch {};
+    const label_width = chasen.text.displayWidth(layout.file_search_label);
     if (size.width > label_col + label_width) {
         const input_col = label_col + label_width;
         try drawFileSearchInput(surface, input_col, 0, state.input.slice(), state.input.cursor, prompt_style);
@@ -1045,7 +1046,7 @@ pub fn drawFileSearch(surface: *chasen.Surface, state: *const file_search.State,
         else if (state.no_match)
             "No matching files"
         else
-            "Enter: open  Esc: cancel";
+            view_primitives.fileSearchHint(size.width -| 1);
         const role: theme.Role = if (state.no_match or !state.projection_available) .warning else .muted;
         draw.copyClippedTextAt(surface, 1, 1, status, palette.style(role)) catch {};
     }
@@ -1060,16 +1061,14 @@ pub fn drawFileSearch(surface: *chasen.Surface, state: *const file_search.State,
 
         const row: u16 = @intCast(2 + result_index - range.start);
         const style = if (result_index == focused) palette.boldStyle(.prompt) else palette.style(.muted);
-        const path = meta_text.Clip.tail(candidate.path_key, surface.size().width -| 1);
+        const width = size.width -| 1;
+        const path = if (result_index == focused and state.path_scroll.offset != null)
+            state.path_scroll.clip(candidate.path_key, width)
+        else
+            meta_text.Clip.tail(candidate.path_key, width);
         try path.draw(surface, .{ .col = 1, .row = row }, style);
     }
 }
-
-pub const file_search_label = "Find file: ";
-// Keep enough room for the fixed label and a short visible input tail. Below
-// this width the sidebar is less useful than the active prompt, so search uses
-// the full body until normal pane geometry becomes usable again.
-pub const file_search_min_pane_width: u16 = 1 + file_search_label.len + 4;
 
 fn drawFileSearchInput(surface: *chasen.Surface, col: u16, row: u16, text: []const u8, cursor: usize, style: chasen.TextStyle) !void {
     const size = surface.size();

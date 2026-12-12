@@ -134,11 +134,14 @@ pub fn viewBasePicker(app: Context, surface: *chasen.Surface) !void {
     }
     if (picker.selectedItem()) |item| {
         if (next_row < body_end) {
-            const label = "Full ref  ";
+            const label = branch_picker.base_label;
             const style = app.palette.style(.muted);
             try draw.copyClippedTextAt(&content, 0, next_row, label, style);
             const available: u16 = size.width -| @as(u16, label.len);
-            const clip = meta_text.Clip.head(item.full_ref, 0, available);
+            const clip = if (picker.ref_scroll.offset != null)
+                picker.ref_scroll.clip(item.full_ref, available)
+            else
+                meta_text.Clip.head(item.full_ref, 0, available);
             try clip.draw(&content, .{ .col = label.len, .row = next_row }, style);
             next_row += 1;
         }
@@ -195,6 +198,9 @@ pub fn viewBasePicker(app: Context, surface: *chasen.Surface) !void {
             const clip = meta_text.Clip.head(item.name, 0, branch_end - branch_col);
             try clip.draw(&content, .{ .col = branch_col, .row = list_start + row }, style);
         }
+    }
+    if (has_candidates and rows > 0) {
+        try branch_picker.drawScrollHint(&content, app.palette);
     }
     const footer = if (picker.input_mode == .query)
         "Type: filter  Up/Down: move  Enter: use as Base  Tab: command  Esc: clear"
@@ -404,7 +410,9 @@ test "Compare Base picker identifies accepted Base independently from candidate"
     try std.testing.expect(std.mem.indexOf(u8, applied_snapshot, "* current Base   > candidate") == null);
     try std.testing.expect(std.mem.indexOf(u8, applied_snapshot, "/: filter  j/k: move  Enter: use as Base  Esc: cancel") != null);
 
-    page.base_picker.filter.list.focus.index = 1;
+    page.base_picker.ref_scroll.move(branches[0].full_ref, 10, .right, .head);
+    page.base_picker.moveSelection(1);
+    try std.testing.expect(page.base_picker.ref_scroll.offset == null);
     var candidate: chasen.testing.TestSurface = undefined;
     try candidate.init(120, 32);
     defer candidate.deinit();

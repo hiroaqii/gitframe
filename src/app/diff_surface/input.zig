@@ -129,6 +129,9 @@ fn searchKeyToMsg(key: chasen.Key) ?message.Msg {
 }
 
 fn fileSearchKeyToMsg(key: chasen.Key) ?message.Msg {
+    if (@import("../identifier_scroll.zig").keyDirection(key)) |dir| {
+        return .{ .file_search_inspect = dir };
+    }
     if (key.matches(chasen.Key.escape, .{})) return .cancel_file_search;
     if (key.matches(chasen.Key.enter, .{})) return .submit_file_search;
     if (key.matches(chasen.Key.backspace, .{})) return .file_search_backspace;

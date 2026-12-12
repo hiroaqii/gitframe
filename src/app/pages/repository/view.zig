@@ -926,7 +926,7 @@ pub fn drawFileSearch(
         else if (state.no_match)
             "No matching files"
         else
-            "Enter: open  Esc: cancel";
+            view_primitives.fileSearchHint(size.width -| 1);
         draw.copyClippedTextAt(surface, 1, 1, status, palette.style(if (state.no_match or !state.projection_available) .warning else .muted)) catch {};
     }
     const available_tree = tree orelse return;
@@ -937,14 +937,14 @@ pub fn drawFileSearch(
     while (row < visible_rows and start + row < state.len) : (row += 1) {
         const result_index = start + row;
         const node = available_tree.nodes[state.matches[result_index]];
-        const window = try meta_text.displayWindowAlloc(
-            surface.frameAllocator(),
-            node.path,
-            0,
-            size.width -| 2,
-        );
-        const style = if (result_index == state.focused) palette.boldStyle(.prompt) else palette.style(.muted);
-        draw.copyClippedTextAt(surface, 1, @intCast(row + 2), window.text(), style) catch {};
+        const focused = result_index == state.focused;
+        const width = size.width -| 2;
+        const path = if (focused and state.path_scroll.offset != null)
+            state.path_scroll.clip(node.path, width)
+        else
+            meta_text.Clip.window(node.path, 0, width);
+        const style = if (focused) palette.boldStyle(.prompt) else palette.style(.muted);
+        try path.draw(surface, .{ .col = 1, .row = @intCast(row + 2) }, style);
     }
 }
 

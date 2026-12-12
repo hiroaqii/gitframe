@@ -8,6 +8,7 @@ const drag_auto_scroll = @import("../drag_auto_scroll.zig");
 const content_view = @import("content.zig");
 const navigation = @import("navigation.zig");
 const message = @import("message.zig");
+const layout = @import("layout.zig");
 const selection = @import("selection.zig");
 const selection_action = @import("../selection_action.zig");
 
@@ -294,6 +295,19 @@ pub const Controller = struct {
             ),
             .file_search_previous => self.navigation.controller.surface.file_search.move(-1),
             .file_search_next => self.navigation.controller.surface.file_search.move(1),
+            .file_search_inspect => |dir| {
+                const surface = self.navigation.controller.surface;
+                const search = surface.file_search;
+                if (search.focusedCandidate()) |candidate| {
+                    const width = surface.layout.width;
+                    const sidebar = if (surface.viewer.sidebar_hidden)
+                        null
+                    else
+                        layout.sidebarWidth(width, surface.viewer.sidebar_width);
+                    const available = layout.fileSearchWidth(width, sidebar) -| 1;
+                    search.path_scroll.move(candidate.path_key, available, dir, .tail);
+                }
+            },
             // Prepare fixed-capacity edits by value so overflow and a missing
             // allocator cannot publish input ahead of its candidate projection.
             .file_search_insert => |codepoint| insert: {

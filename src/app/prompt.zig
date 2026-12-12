@@ -75,6 +75,7 @@ pub const RepoPickerState = struct {
     mode: bool = false,
     input_mode: RepoPickerInputMode = .list,
     list: FilterPromptState = .{},
+    path_scroll: @import("identifier_scroll.zig").Scroll = .{},
     path_input: PathInput = .{},
     path_error: ?RepoPickerPathError = null,
     path_pending: bool = false,

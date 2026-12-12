@@ -48,12 +48,10 @@ const help_two_column_min_width: u16 = 96;
 const help_column_gap: u16 = 2;
 const help_footer_rows: u16 = 1;
 const commit_dialog_width: u16 = 80;
-const repo_picker_dialog_width: u16 = 80;
 const remote_error_dialog_max_width: u16 = 90;
 const remote_error_dialog_min_height: u16 = 16;
 const repo_picker_filter_input_col: u16 = 8;
 const repo_picker_path_input_col: u16 = 11;
-const repo_picker_list_label_col: u16 = 4;
 const commit_dialog_height: u16 = 22;
 const confirmation_dialog_width: u16 = 72;
 const confirmation_dialog_height: u16 = 9;
@@ -912,7 +910,7 @@ fn repoPickerLayout(height: u16, has_path_status: bool) RepoPickerLayout {
 
 fn viewRepoPicker(app: Context, surface: *chasen.Surface) !void {
     const opts: ui.Modal.ViewOptions = .{
-        .dialog_width = @min(surface.size().width, repo_picker_dialog_width),
+        .dialog_width = @min(surface.size().width, app_repo_picker.dialog_width),
         .dialog_height = @min(surface.size().height, 18),
         .title = "Switch repository",
         .backdrop = false,
@@ -1036,13 +1034,26 @@ fn viewRepoPicker(app: Context, surface: *chasen.Surface) !void {
         _ = content.borrowTextAt(.{ .col = 0, .row = row }, marker, style);
         _ = content.borrowTextAt(.{ .col = 2, .row = row }, active_marker, style);
         var label_area = content.child(.{
-            .col = repo_picker_list_label_col,
+            .col = app_repo_picker.label_col,
             .row = row,
-            .width = size.width -| repo_picker_list_label_col,
+            .width = size.width -| app_repo_picker.label_col,
             .height = 1,
         });
-        const name = meta_text.Clip.head(label, 0, label_area.size().width);
+        const scroll = app.repo_picker.path_scroll;
+        const width = label_area.size().width;
+        const name = if (focused_row and item != null and scroll.offset != null)
+            scroll.clip(item.?.detail, width)
+        else
+            meta_text.Clip.head(label, 0, width);
         try name.draw(&label_area, .{ .col = 0, .row = 0 }, style);
+    }
+
+    const hint = "Shift+Left/Right: show path";
+    if (layout.footer_rows == 4 and size.width >= hint.len and
+        app.repo_picker.input_mode != .path_input)
+    {
+        const pos: chasen.Position = .{ .col = 0, .row = size.height - 2 };
+        _ = content.borrowTextAt(pos, hint, app.theme.style(.muted));
     }
 
     if (layout.detail_row) |detail_row| {
@@ -1056,7 +1067,8 @@ fn viewRepoPicker(app: Context, surface: *chasen.Surface) !void {
             size.width - position_width - 1
         else
             size.width;
-        const detail_col: u16 = if (size.width > repo_picker_list_label_col) repo_picker_list_label_col else 0;
+        const label_col = app_repo_picker.label_col;
+        const detail_col: u16 = if (size.width > label_col) label_col else 0;
         const detail_text_width = detail_width -| detail_col;
         const focused_source_index = app.repo_picker.list.filter.sourceIndex(focused);
         if (focused_source_index) |source_index| {
@@ -1634,9 +1646,16 @@ fn viewBranchSwitchPopup(app: Context, surface: *chasen.Surface) !void {
         }
         if (body_end > 4) {
             if (action == .open_worktree) {
-                try draw.copyClippedTextAt(&content, 0, 4, "Worktree: ", app.theme.style(.muted));
-                const path = meta_text.Clip.tail(branch.worktree_path.?, size.width -| 10);
-                try path.draw(&content, .{ .col = 10, .row = 4 }, app.theme.style(.muted));
+                const label = branch_picker.worktree_label;
+                const style = app.theme.style(.muted);
+                try draw.copyClippedTextAt(&content, 0, 4, label, style);
+                const raw = branch.worktree_path.?;
+                const width = size.width -| @as(u16, label.len);
+                const path = if (state.worktree_scroll.offset != null)
+                    state.worktree_scroll.clip(raw, width)
+                else
+                    meta_text.Clip.tail(raw, width);
+                try path.draw(&content, .{ .col = label.len, .row = 4 }, style);
             } else {
                 try draw.copyClippedTextAt(&content, 0, 4, "@: open worktree (changes stay here)", app.theme.style(.muted));
             }
@@ -1680,7 +1699,7 @@ fn viewBranchSwitchPopup(app: Context, surface: *chasen.Surface) !void {
         }
 
         const relative = branch_commit_time.formatRelative(branch.tip_committer_unix, state.render_now_unix);
-        const time_field_width: u16 = if (size.width >= 24) 14 else 0;
+        const time_field_width = branch_picker.timeWidth(size.width);
         const time_col = size.width - time_field_width;
         if (time_field_width > 0) {
             const relative_width = content.displayWidth(relative.text());
@@ -1694,19 +1713,24 @@ fn viewBranchSwitchPopup(app: Context, surface: *chasen.Surface) !void {
             );
         }
 
-        const branch_col: u16 = @min(size.width, 4);
-        const branch_end = if (time_field_width > 0) time_col -| 1 else size.width;
-        if (branch_end > branch_col) {
-            const name = meta_text.Clip.head(branch.name, 0, branch_end - branch_col);
+        const name_width = branch_picker.nameWidth(size.width);
+        if (name_width > 0) {
+            const name = if (focused and state.name_scroll.offset != null)
+                state.name_scroll.clip(branch.localName(), name_width)
+            else
+                meta_text.Clip.head(branch.name, 0, name_width);
             try name.draw(
                 &content,
-                .{ .col = branch_col, .row = list_start + row },
+                .{ .col = branch_picker.name_col, .row = list_start + row },
                 if (focused) app.theme.boldStyle(.accent) else chasen.TextStyle{},
             );
         }
     }
 
     if (size.height >= 2) {
+        if (list_rows > 0 and selected_branch != null and !state.worktree_pending) {
+            try branch_picker.drawScrollHint(&content, app.theme);
+        }
         const hint_row = size.height - 1;
         const selection_hint = if (selected_branch) |branch| switch (branch.action(state.current_branch)) {
             .close => "Enter: close  ",
@@ -3875,6 +3899,47 @@ fn branchSwitchStateForViewTest(
     }
     state.branches = branches;
     return state;
+}
+
+test "repo picker inspects a full path in the row independent of detail width and height" {
+    const alloc = std.testing.allocator;
+    const short = "/a/common";
+    const parent = @as([62]u8, @splat('b'));
+    const longer = "/" ++ parent ++ "/common";
+    var app: ShellViewTestHarness = .{};
+    const picker = &app.repo_picker;
+    const items = &app.repo_picker_items;
+    defer app_repo_picker.deinitItems(items, alloc);
+    defer picker.deinit(alloc);
+    try app_repo_picker.appendItem(alloc, items, "common", short, .active_repo);
+    try app_repo_picker.appendItem(alloc, items, "common", longer, .{ .recent_repo = 0 });
+    try picker.list.filter.apply(alloc, &.{ "common", "common" }, "");
+
+    // The selected row has 72 cells. A detail row with a counter has only 68.
+    try std.testing.expectEqual(70, longer.len);
+    for ([_]u16{ 11, 18 }) |height| {
+        for (items.items, 0..) |item, index| {
+            var surface: chasen.testing.TestSurface = undefined;
+            try surface.init(80, height);
+            defer surface.deinit();
+            app_repo_picker.focusVisibleIndex(picker, index);
+            picker.path_scroll = .{};
+            picker.path_scroll.move(item.detail, 72, .right, .label);
+            try viewRepoPicker(app.context(), &surface.surface);
+            const snapshot = try surface.snapshot(alloc);
+            defer alloc.free(snapshot);
+            const selected = try std.fmt.allocPrint(alloc, "> {s} {s}", .{
+                if (index == 0) "*" else " ",
+                item.detail,
+            });
+            defer alloc.free(selected);
+            try std.testing.expect(std.mem.indexOf(u8, snapshot, selected) != null);
+            try std.testing.expectEqualStrings(item.detail, app_repo_picker.selectedItem(
+                picker,
+                items.items,
+            ).?.detail);
+        }
+    }
 }
 
 test "branch switch popup renders relative times and selected exact commit detail" {

@@ -132,6 +132,8 @@ test "search input owns editing navigation and paste" {
 
 test "file search input owns printable text and candidate movement" {
     const context: Context = .{ .file_search_mode = true };
+    const left: chasen.Key = .{ .codepoint = chasen.Key.left, .mods = .{ .shift = true } };
+    try std.testing.expectEqual(Msg{ .file_search_inspect = .left }, keyToMsg(context, left).?);
     try std.testing.expectEqual(Msg.file_search_backspace, keyToMsg(context, chasen.Key{ .codepoint = chasen.Key.backspace }).?);
     try std.testing.expectEqual(Msg.file_search_previous, keyToMsg(context, chasen.Key{ .codepoint = chasen.Key.up }).?);
     try std.testing.expectEqual(Msg.file_search_next, keyToMsg(context, chasen.Key{ .codepoint = chasen.Key.down }).?);
