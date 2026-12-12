@@ -2,6 +2,7 @@ const std = @import("std");
 
 const chasen = @import("chasen");
 const file_tree = @import("../file_tree.zig");
+const metadata = @import("../metadata.zig");
 
 pub const Row = struct {
     node_index: usize,
@@ -151,7 +152,7 @@ pub fn treeContentDisplayWidth(row: Row) usize {
         .none => 0,
         .expanded, .collapsed => chasen.text.displayWidth("▾ "),
     };
-    return indent + fold_width + chasen.text.displayWidth(row.name);
+    return indent +| fold_width +| metadata.escapedDisplayWidth(row.name);
 }
 
 pub fn maxHorizontalScroll(row: Row, width: u16) usize {

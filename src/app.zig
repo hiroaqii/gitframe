@@ -1623,7 +1623,7 @@ pub const App = struct {
             .push_confirmation = remote.pushConfirmation(),
             .pull_confirmation = remote.pullConfirmation(),
             .remote_error_operation = remote.remoteErrorOperation(),
-            .remote_error_message = remote.remoteErrorMessage(),
+            .remote_error_message = remote.errorDisplayText(),
             .push_retry_target = remote.pushRetryTarget(),
             .push_retry_inspecting = remote.pushRetryInspecting(),
             .branch_switch = remote.branchSwitch(),
@@ -1842,7 +1842,7 @@ pub const App = struct {
             .overlay = &self.overlay,
             .content_size = self.shellLayout().contentSize(),
             .help = app_view.helpContext(self.shellViewContext()),
-            .remote_error_message = self.remoteWorkflowView().remoteErrorMessage(),
+            .remote_error_message = self.remoteWorkflowView().errorDisplayText(),
             .remote_error_operation = self.remoteWorkflowView().remoteErrorOperation(),
         };
     }
@@ -1994,7 +1994,7 @@ pub const App = struct {
     fn popupCopyTarget(self: *const App) ?PopupCopyTarget {
         if (self.overlay.isRemoteError()) {
             const operation = self.remoteWorkflowView().remoteErrorOperation() orelse return null;
-            const message = self.remoteWorkflowView().remoteErrorMessage() orelse return null;
+            const message = self.remoteWorkflowView().errorCopyText() orelse return null;
             return .{
                 .label = switch (operation) {
                     .push => "push error",

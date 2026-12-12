@@ -479,7 +479,7 @@ pub const StatusMessage = struct {
 
     fn setText(self: *StatusMessage, comptime fmt: []const u8, args: anytype) void {
         const formatted = std.fmt.bufPrint(&self.buf, fmt, args) catch {
-            self.len = validUtf8PrefixLen(&self.buf);
+            self.len = truncatedStatusLen(&self.buf);
             self.clear_on_next_input = true;
             return;
         };
@@ -545,10 +545,18 @@ pub fn resolveVisibleStatus(
     return null;
 }
 
-fn validUtf8PrefixLen(bytes: []const u8) usize {
-    var len = bytes.len;
-    while (len > 0 and !std.unicode.utf8ValidateSlice(bytes[0..len])) : (len -= 1) {}
-    return len;
+/// On overflow, drop a partial trailing code point. Earlier malformed bytes
+/// still identify the original diagnostic and are escaped at display time.
+fn truncatedStatusLen(bytes: []const u8) usize {
+    var start = bytes.len;
+    while (start > bytes.len -| 3) {
+        start -= 1;
+        if (bytes[start] & 0xc0 == 0x80) continue;
+        const len = std.unicode.utf8ByteSequenceLength(bytes[start]) catch return bytes.len;
+        if (len > bytes.len - start) return start;
+        break;
+    }
+    return bytes.len;
 }
 
 /// Display-only changes filters applied to the active loaded diff.
@@ -758,10 +766,12 @@ test "StatusMessage truncates overflow instead of replacing text" {
 
 test "StatusMessage truncates on UTF-8 boundary" {
     var status: StatusMessage = .{};
-    status.set("{s}", .{"あいうえおかきくけこさしすせそたちつてとあいうえおかきくけこさしすせそたちつてと"});
+    const prefix: [158]u8 = @splat('a');
+    status.set("{s}あ", .{&prefix});
+    try std.testing.expectEqualStrings(&prefix, status.text());
 
-    try std.testing.expect(std.unicode.utf8ValidateSlice(status.text()));
-    try std.testing.expect(status.text().len <= status.buf.len);
+    status.set("\xff{s}あ", .{&prefix});
+    try std.testing.expectEqualStrings("\xff" ++ prefix, status.text());
 }
 
 test "StatusMessage remains self-contained after value copy" {

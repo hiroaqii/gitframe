@@ -7,6 +7,7 @@ const std = @import("std");
 const chasen = @import("chasen");
 const ui = chasen.ui;
 const draw = @import("draw");
+const meta_text = @import("../../metadata.zig");
 const theme = @import("theme");
 const diff_surface = @import("../diff_surface.zig");
 const app_load_state = @import("../load_state.zig");
@@ -143,7 +144,7 @@ pub fn viewLoadState(load: *const app_load_state.LoadRuntimeState, col: *chasen.
         .empty => |reason| drawStateMessageColumn(col, emptyLoadMessage(reason), palette),
         .failed => |failed| drawStateMessageColumn(col, .{
             .title = "Could not load diff",
-            .body = firstLine(failed.message),
+            .body = meta_text.field(col.arena, firstLine(failed.message)) catch "Load failed",
             .hint = "Press r to retry or q to quit.",
             .tone = .failure,
         }, palette),
@@ -348,7 +349,8 @@ pub fn view(surface: *chasen.Surface, args: ViewArgs) !void {
     var col = panel.column(.{ .gap = 1 });
     col.borrowText(title, args.palette.boldStyle(.accent));
     col.borrowText(subtitle, args.palette.style(.muted));
-    try col.print("Source: {s}", .{args.source_label});
+    const source = meta_text.Clip.head(args.source_label, 0, panel.size().width -| 8);
+    try col.print("Source: {s}", .{try source.alloc(surface.frameAllocator())});
     viewLoadState(args.state.load, &col, args.palette);
 }
 
@@ -612,11 +614,19 @@ pub fn drawStatusTitlePath(
     const path_width = surface.size().width -| @as(u16, @intCast(@min(suffix_width, std.math.maxInt(u16))));
     if (path_width > 8) {
         var path_surface = surface.child(.{ .col = 0, .row = 0, .width = path_width, .height = 1 });
-        try draw.copyTailClippedTextAt(&path_surface, 0, 0, path, statusPaneTitleStyle(palette));
+        try meta_text.Clip.tail(path, path_width).draw(
+            &path_surface,
+            .{ .col = 0, .row = 0 },
+            statusPaneTitleStyle(palette),
+        );
         try drawStatusLineStats(surface, @intCast(path_width), line_stats, palette);
         return;
     }
-    try draw.copyTailClippedTextAt(surface, 0, 0, path, statusPaneTitleStyle(palette));
+    try meta_text.Clip.tail(path, surface.size().width).draw(
+        surface,
+        .{ .col = 0, .row = 0 },
+        statusPaneTitleStyle(palette),
+    );
 }
 
 pub fn statusPaneTitleStyle(palette: theme.Palette) chasen.TextStyle {
@@ -1050,7 +1060,8 @@ pub fn drawFileSearch(surface: *chasen.Surface, state: *const file_search.State,
 
         const row: u16 = @intCast(2 + result_index - range.start);
         const style = if (result_index == focused) palette.boldStyle(.prompt) else palette.style(.muted);
-        try draw.copyTailClippedTextAt(surface, 1, row, candidate.path_key, style);
+        const path = meta_text.Clip.tail(candidate.path_key, surface.size().width -| 1);
+        try path.draw(surface, .{ .col = 1, .row = row }, style);
     }
 }
 
@@ -1283,13 +1294,24 @@ pub fn drawSidebarRow(
             .width = row_layout.tree_content_width,
             .height = 1,
         });
-        const content = try sidebarTreeContent(surface.frameAllocator(), row_model);
         const effective_scroll = @min(
             horizontal_scroll,
             sidebar_view_model.maxHorizontalScroll(row_model, width),
         );
-        const visible = chasen.text.dropToWidth(content, view_primitives.scrollCells(effective_scroll));
-        try draw.copyClippedTextAt(&path_area, 0, 0, visible, style);
+        const visible = try view_primitives.treeItemTextAlloc(
+            surface.frameAllocator(),
+            @as(usize, row_model.depth) * 2,
+            switch (row_model.fold) {
+                .none => "",
+                .expanded => "▾ ",
+                .collapsed => "▸ ",
+            },
+            row_model.name,
+            effective_scroll,
+            row_layout.tree_content_width,
+            .ellipsis,
+        );
+        _ = path_area.borrowTextAt(.{ .col = 0, .row = 0 }, visible, style);
     }
 
     if (row_model.status) |status| {
@@ -1329,21 +1351,6 @@ fn fillSidebarCursorRow(surface: *chasen.Surface, row: u16, style: chasen.TextSt
     for (0..surface.size().width) |col| {
         _ = surface.borrowTextAt(.{ .col = @intCast(col), .row = row }, " ", style);
     }
-}
-
-fn sidebarTreeContent(allocator: std.mem.Allocator, row: sidebar_view_model.Row) ![]const u8 {
-    const indent = @as(usize, row.depth) * 2;
-    const fold_marker = switch (row.fold) {
-        .none => "",
-        .expanded => "▾ ",
-        .collapsed => "▸ ",
-    };
-    const len = indent + fold_marker.len + row.name.len;
-    const buf = try allocator.alloc(u8, len);
-    @memset(buf[0..indent], ' ');
-    @memcpy(buf[indent..][0..fold_marker.len], fold_marker);
-    @memcpy(buf[indent + fold_marker.len ..][0..row.name.len], row.name);
-    return buf;
 }
 
 pub fn sidebarRowStyle(row: sidebar_view_model.Row, palette: theme.Palette) chasen.TextStyle {

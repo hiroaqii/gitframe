@@ -56,8 +56,14 @@ pub const View = struct {
         return self.state.remote_error_operation;
     }
 
-    pub fn remoteErrorMessage(self: View) ?[]const u8 {
-        return self.state.remote_error_message;
+    pub fn errorDisplayText(self: View) ?[]const u8 {
+        const message = self.state.remote_error_message orelse return null;
+        return message.text();
+    }
+
+    pub fn errorCopyText(self: View) ?[]const u8 {
+        const message = self.state.remote_error_message orelse return null;
+        return message.raw;
     }
 
     pub fn pushRetryTarget(self: View) ?*const app_state.PushRetryTarget {
@@ -1194,7 +1200,7 @@ pub const Controller = struct {
         const owner = self.state.owner;
         self.clearRemoteError(allocator);
         self.state.owner = owner;
-        self.state.remote_error_message = try allocator.dupe(u8, message);
+        self.state.remote_error_message = try remote_state.ErrorMessage.init(allocator, message);
         self.state.remote_error_operation = operation;
         if (retry_target) |target| self.state.push_retry.state = .{ .available = .{ .target = target } };
         if (owner_page == .changes) self.operations.navigation.clearDiffSelection();
@@ -1202,9 +1208,7 @@ pub const Controller = struct {
     }
 
     fn clearRemoteErrorPresentation(self: Controller, allocator: std.mem.Allocator) void {
-        if (self.state.remote_error_message) |message| allocator.free(message);
-        self.state.remote_error_operation = null;
-        self.state.remote_error_message = null;
+        self.state.clearErrorMessage(allocator);
         if (self.overlay.isRemoteError()) self.overlay.close();
     }
 

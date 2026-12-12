@@ -31,6 +31,7 @@ const source_syntax = @import("../../../syntax/source.zig");
 const syntax_style = @import("../../../syntax/style.zig");
 const syntax_token = @import("../../../syntax/token.zig");
 const manifest = @import("../../../repository/manifest.zig");
+const meta_text = @import("../../../metadata.zig");
 const repository_tree = @import("../../../repository/tree.zig");
 const selected_document = @import("../../../repository/document.zig");
 
@@ -113,7 +114,10 @@ pub fn view(context: ViewContext, surface: *chasen.Surface) !void {
                 .failed => if (state.status.text().len > 0) state.status.text() else "Repository manifest failed",
                 else => unreachable,
             };
-            draw.copyClippedTextAt(surface, 1, size.height / 2, label, context.palette.style(if (state.load_state == .failed) .danger else .muted)) catch {};
+            const clip = meta_text.Clip.head(label, 0, size.width -| 1);
+            clip.draw(surface, .{ .col = 1, .row = size.height / 2 }, context.palette.style(
+                if (state.load_state == .failed) .danger else .muted,
+            )) catch {};
             return;
         },
         .loading => if (state.bundle == null or
@@ -252,7 +256,12 @@ fn drawIncomingUnavailable(
     const size = surface.size();
     draw.copyClippedTextAt(surface, 1, 0, "Repository target unavailable", palette.boldStyle(.danger)) catch {};
     if (size.height > 1) {
-        const path = try manifest.displayWindowAlloc(surface.frameAllocator(), unavailable.path, 0, size.width -| 2);
+        const path = try meta_text.displayWindowAlloc(
+            surface.frameAllocator(),
+            unavailable.path,
+            0,
+            size.width -| 2,
+        );
         draw.copyClippedTextAt(surface, 1, 1, path.text(), palette.boldStyle(.accent)) catch {};
     }
     if (size.height > 2) {
@@ -385,7 +394,12 @@ fn drawInertCheckpoint(value: selected_document.Value, surface: *chasen.Surface,
         .text => unreachable,
         .symlink => |link| blk: {
             const width = surface.size().width -| "Symbolic link -> ".len -| 1;
-            const target = manifest.displayWindowAlloc(surface.frameAllocator(), link.target, 0, width) catch break :blk "Symbolic link";
+            const target = meta_text.displayWindowAlloc(
+                surface.frameAllocator(),
+                link.target,
+                0,
+                width,
+            ) catch break :blk "Symbolic link";
             break :blk std.fmt.allocPrint(surface.frameAllocator(), "Symbolic link -> {s}", .{target.text()}) catch "Symbolic link";
         },
         .binary => "Binary file is not shown",
@@ -414,13 +428,14 @@ fn treeRowTextAlloc(
         .file => "  ",
         .directory => if (node.expanded) "▾ " else "▸ ",
     };
-    return treeItemTextAlloc(
+    return view_primitives.treeItemTextAlloc(
         allocator,
         (node.depth + 1) * 2,
         marker,
         node.name,
         horizontal_scroll,
         width,
+        .clip,
     );
 }
 
@@ -430,44 +445,15 @@ fn rootRowTextAlloc(
     horizontal_scroll: usize,
     width: u16,
 ) ![]const u8 {
-    return treeItemTextAlloc(allocator, 0, "", name, horizontal_scroll, width);
-}
-
-fn treeItemTextAlloc(
-    allocator: std.mem.Allocator,
-    logical_indent: usize,
-    marker: []const u8,
-    name: []const u8,
-    horizontal_scroll: usize,
-    width: u16,
-) ![]const u8 {
-    if (width == 0) return "";
-    const available: usize = width;
-    const marker_width = chasen.text.displayWidth(marker);
-    var skip = horizontal_scroll;
-    var indent_columns: usize = 0;
-    var visible_marker: []const u8 = marker;
-    if (skip < logical_indent) {
-        indent_columns = @min(logical_indent - skip, available);
-        skip = 0;
-    } else {
-        skip -= logical_indent;
-        if (skip >= marker_width) {
-            skip -= marker_width;
-            visible_marker = "";
-        } else if (skip > 0) {
-            // Do not expose a partial disclosure glyph.
-            skip = 0;
-            visible_marker = "";
-        }
-    }
-    if (chasen.text.displayWidth(visible_marker) > available - indent_columns) visible_marker = "";
-    const prefix_columns = @min(indent_columns + chasen.text.displayWidth(visible_marker), available);
-    const name_width = available - prefix_columns;
-    const name_window = try manifest.displayWindowAlloc(allocator, name, skip, name_width);
-    const indent = try allocator.alloc(u8, indent_columns);
-    @memset(indent, ' ');
-    return std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ indent, visible_marker, name_window.text() });
+    return view_primitives.treeItemTextAlloc(
+        allocator,
+        0,
+        "",
+        name,
+        horizontal_scroll,
+        width,
+        .clip,
+    );
 }
 
 pub fn sourceTextWidth(width: u16, document: *const source.Document, line_numbers: bool) u16 {
@@ -516,7 +502,7 @@ pub fn drawSourceHeaderWithStatus(
         // Frame allocation failure may omit the path for this redraw, but it
         // must not reject accepted page state or suppress allocation-free
         // metadata and the independent row-1 focus/search signal.
-        if (manifest.displayWindowAlloc(
+        if (meta_text.displayWindowAlloc(
             surface.frameAllocator(),
             presentation.raw_path,
             0,
@@ -951,7 +937,12 @@ pub fn drawFileSearch(
     while (row < visible_rows and start + row < state.len) : (row += 1) {
         const result_index = start + row;
         const node = available_tree.nodes[state.matches[result_index]];
-        const window = try manifest.displayWindowAlloc(surface.frameAllocator(), node.path, 0, size.width -| 2);
+        const window = try meta_text.displayWindowAlloc(
+            surface.frameAllocator(),
+            node.path,
+            0,
+            size.width -| 2,
+        );
         const style = if (result_index == state.focused) palette.boldStyle(.prompt) else palette.style(.muted);
         draw.copyClippedTextAt(surface, 1, @intCast(row + 2), window.text(), style) catch {};
     }

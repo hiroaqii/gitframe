@@ -2,6 +2,7 @@ const std = @import("std");
 const chasen = @import("chasen");
 const content_fingerprint = @import("../content_fingerprint.zig");
 const draw = @import("draw");
+const meta_text = @import("../metadata.zig");
 const diff_file = @import("file.zig");
 const diff_hunk_projection = @import("hunk_projection.zig");
 const diff_parser = @import("parser.zig");
@@ -972,9 +973,19 @@ pub const HeaderRegion = struct {
 
 pub const HeaderLayout = struct {
     path_target: ?HeaderRegion = null,
+    path_clip: ?meta_text.Clip = null,
     stats: ?HeaderRegion = null,
     mode: ?HeaderRegion = null,
     mode_toggle_hint: ?HeaderRegion = null,
+
+    fn setPath(self: *HeaderLayout, path: []const u8, budget: u16) void {
+        const clip = meta_text.Clip.tail(path, budget);
+        const visible = clip.width();
+        std.debug.assert(visible <= budget);
+        if (visible == 0) return;
+        self.path_clip = clip;
+        self.path_target = .{ .col = 0, .width = visible };
+    }
 };
 
 pub fn effectiveMode(width: u16, requested_mode: DisplayMode) DisplayMode {
@@ -1096,50 +1107,30 @@ fn headerLayoutForModeWidth(width: u16, path: []const u8, stats: ?HeaderStats, m
 
     const stats_width = if (stats) |value| headerStatsWidth(value) else 0;
     const min_path_width: u16 = 8;
-    if (stats_width > 0 and width > stats_width + 1 + min_path_width) {
+    if (stats_width > 0 and width > stats_width +| 1 +| min_path_width) {
         const path_area_width: u16 = @intCast(width - stats_width - 1);
-        const path_region = visibleTailClippedPathRegion(0, path_area_width, path);
-        if (path_region) |region| {
-            layout.path_target = region;
-        }
-
-        const visible_path_width = if (path_region) |region| region.width else path_area_width;
-        const stats_col: u16 = @intCast(visible_path_width + 1);
+        layout.setPath(path, path_area_width);
+        const stats_col = if (layout.path_target) |region| region.width + 1 else 0;
         layout.stats = .{ .col = stats_col, .width = stats_width };
-        if (mode_width > 0 and width > mode_width + right_padding) {
+        if (mode_width > 0 and width > mode_width +| right_padding) {
             const mode_col: u16 = @intCast(width - mode_width - right_padding);
             const stats_end: u16 = @intCast(stats_col + stats_width);
-            if (mode_col > stats_end + 1) {
+            if (mode_col > stats_end +| 1) {
                 layout.mode = .{ .col = mode_col, .width = mode_width };
             }
         }
         return layout;
     }
 
-    if (stats_width == 0 and mode_width > 0 and width > mode_width + 2 + right_padding) {
+    if (stats_width == 0 and mode_width > 0 and width > mode_width +| 2 +| right_padding) {
         const mode_col: u16 = @intCast(width - mode_width - right_padding);
         layout.mode = .{ .col = mode_col, .width = mode_width };
-        layout.path_target = visibleTailClippedPathRegion(0, mode_col - 2, path);
+        layout.setPath(path, mode_col - 2);
         return layout;
     }
 
-    layout.path_target = visibleTailClippedPathRegion(0, width, path);
+    layout.setPath(path, width);
     return layout;
-}
-
-fn visibleTailClippedPathRegion(col: u16, available_width: u16, path: []const u8) ?HeaderRegion {
-    if (available_width == 0 or path.len == 0) return null;
-    const path_width = chasen.text.displayWidth(path);
-    if (path_width == 0) return null;
-    if (path_width <= available_width) {
-        return .{ .col = col, .width = @intCast(path_width) };
-    }
-
-    const marker_width: u16 = 2;
-    if (available_width <= marker_width) {
-        return .{ .col = col, .width = available_width };
-    }
-    return .{ .col = col, .width = available_width };
 }
 
 pub fn renderedBodyLineCount(file: diff_parser.FileDiff, mode: DisplayMode) usize {
@@ -1246,7 +1237,8 @@ pub fn renderFile(surface: *chasen.Surface, file: diff_parser.FileDiff, options:
 
             switch (body_row) {
                 .metadata => |line| {
-                    try draw.copyClippedTextAt(&body_surface, 0, row, line, presentation.compose(styles.metadata, styles));
+                    const style = presentation.compose(styles.metadata, styles);
+                    try drawPatchMetadata(&body_surface, row, line, style);
                 },
                 .binary_marker => {
                     _ = body_surface.borrowTextAt(
@@ -1376,7 +1368,12 @@ fn renderFileWithPresentation(
                 row_presentation.prefill(surface, screen_row, styles);
                 drawCursorMarker(surface, screen_row, presentation_offset, options.cursor_offset, row_presentation, styles);
                 switch (body_row) {
-                    .metadata => |line| try draw.copyClippedTextAt(body_surface, 0, screen_row, line, row_presentation.compose(styles.metadata, styles)),
+                    .metadata => |line| try drawPatchMetadata(
+                        body_surface,
+                        screen_row,
+                        line,
+                        row_presentation.compose(styles.metadata, styles),
+                    ),
                     .binary_marker => _ = body_surface.borrowTextAt(
                         .{ .col = 0, .row = screen_row },
                         "Binary file",
@@ -1596,10 +1593,8 @@ fn drawHeaderLine(
         .detail_width = chasen.text.displayWidth(stats.detail),
     }, mode_label, modeToggleHintWidth(mode_toggle_key));
 
-    const path_width = if (layout.stats) |region| region.col -| 1 else if (layout.mode) |region| region.col -| 2 else size.width;
-    if (path_width > 0) {
-        var path_area = surface.child(.{ .col = 0, .row = 0, .width = path_width, .height = 1 });
-        try drawHeaderPath(&path_area, path, fileHeaderStyle(styles));
+    if (layout.path_clip) |clip| {
+        try clip.draw(surface, .{ .col = 0, .row = 0 }, fileHeaderStyle(styles));
     }
 
     if (layout.stats) |region| try drawHeaderStats(surface, region.col, stats, styles);
@@ -1619,8 +1614,16 @@ fn drawHeaderLine(
     }
 }
 
-fn drawHeaderPath(surface: *chasen.Surface, path: []const u8, style: chasen.TextStyle) !void {
-    try draw.copyTailClippedTextAt(surface, 0, 0, path, style);
+/// These are formatted patch lines (for example, Git-quoted rename paths).
+/// Preserve their existing quoting, but keep unprintable bytes off the terminal.
+fn drawPatchMetadata(
+    surface: *chasen.Surface,
+    row: u16,
+    line: []const u8,
+    style: chasen.TextStyle,
+) !void {
+    const clip = meta_text.Clip.patch(line, surface.size().width);
+    try clip.draw(surface, .{ .col = 0, .row = row }, style);
 }
 
 fn drawHeaderStats(surface: *chasen.Surface, col: u16, stats: HeaderStatsText, styles: RenderStyles) !void {
@@ -4817,6 +4820,36 @@ test "headerLayout keeps stats before mode label" {
     try std.testing.expect(layout.path_target != null);
     try std.testing.expect(layout.stats != null);
     try std.testing.expect(layout.mode == null);
+}
+
+test "metadata display keeps header hits, escaped tail and stats on the same cells" {
+    const path = "long-prefix-\x1b123456";
+    const file: diff_parser.FileDiff = .{
+        .header = "diff --git",
+        .old_path = path,
+        .new_path = path,
+        .metadata = &.{ "rename from \"a\\t\xff\"", "rename to a\x1bb", "copy to \"c\\001d\"" },
+        .hunks = &.{},
+    };
+    var ts: chasen.testing.TestSurface = undefined;
+    try ts.init(24, 6);
+    defer ts.deinit();
+    try renderFile(&ts.surface, file, .{ .header_selection = true });
+    const snapshot = try ts.snapshot(std.testing.allocator);
+    defer std.testing.allocator.free(snapshot);
+    // Ten cells are available. Eight fit once the split escape is skipped.
+    const header = fileHeaderLayout(24, path, file, .unified, 24, 0);
+    const target = header.path_target.?;
+    try std.testing.expect(std.mem.startsWith(u8, snapshot, "…/123456 +0 -0 0 hunks"));
+    try std.testing.expect(target.contains(7));
+    try std.testing.expect(!target.contains(8));
+    try std.testing.expectEqual(9, header.stats.?.col);
+    const last = ts.surface.readCell(.{ .col = 7, .row = 0 }).?;
+    const gap = ts.surface.readCell(.{ .col = 8, .row = 0 }).?;
+    try std.testing.expect(!last.style.bg.eql(gap.style.bg));
+    try std.testing.expect(std.mem.indexOf(u8, snapshot, "rename from \"a\\t\\xFF\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, snapshot, "rename to a\\x1Bb") != null);
+    try std.testing.expect(std.mem.indexOf(u8, snapshot, "copy to \"c\\001d\"") != null);
 }
 
 test "header selection highlights path without highlighting stats" {

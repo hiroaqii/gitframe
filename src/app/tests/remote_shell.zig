@@ -13,6 +13,7 @@ const app_shell_layout = @import("../shell_layout.zig");
 const app_state = @import("../state.zig");
 const app_test_support = @import("../test_support.zig");
 const app_view = @import("../view.zig");
+const ErrorMessage = @import("../workflow/remote_state.zig").ErrorMessage;
 const effect_origin = @import("../effect_origin.zig");
 const page = @import("../page.zig");
 const repo_session = @import("../repo_session.zig");
@@ -821,10 +822,13 @@ test "copyPopup queues remote error message text" {
     var app: App = .{
         .remote_workflow = .{
             .remote_error_operation = .push,
-            .remote_error_message = try std.testing.allocator.dupe(u8, "  fatal\nline two  "),
+            .remote_error_message = try ErrorMessage.init(
+                std.testing.allocator,
+                "  fatal\nline two  ",
+            ),
         },
     };
-    defer std.testing.allocator.free(app.remote_workflow.remote_error_message.?);
+    defer app.remote_workflow.deinit(std.testing.allocator);
     defer app.shell_effects_state.clipboard_copies.deinit(std.testing.allocator);
     app.overlay.openRemoteError(.changes);
 
@@ -1034,7 +1038,7 @@ test "finishSwitchBranch failure owns full details and allows closing and reopen
     try std.testing.expect(app.overlay.isRemoteError());
     try std.testing.expect(!app.remote_workflow.branch_switch.hasState());
     try std.testing.expectEqual(app_state.GitErrorOperation.switch_branch, app.remote_workflow.remote_error_operation.?);
-    try std.testing.expectEqualStrings(details, app.remote_workflow.remote_error_message.?);
+    try std.testing.expectEqualStrings(details, app.remote_workflow.remote_error_message.?.raw);
     try std.testing.expect(app.remote_workflow.push_retry.state == .idle);
     try std.testing.expectEqual(@as(usize, 1), app.pages.changes.staged_hunks.items.items.len);
     try std.testing.expectEqualStrings("needle", app.pages.changes.search.query.slice());
@@ -1289,7 +1293,7 @@ test "classified pull authentication failures open copyable sanitized details" {
 
         try std.testing.expect(app.overlay.isRemoteError());
         try std.testing.expectEqual(app_state.GitErrorOperation.pull, app.remote_workflow.remote_error_operation.?);
-        const details = app.remote_workflow.remote_error_message.?;
+        const details = app.remote_workflow.remote_error_message.?.raw;
         switch (failure) {
             .ssh_public_key => {
                 try std.testing.expectEqualStrings(
@@ -1377,7 +1381,7 @@ test "sensitive diagnostic typed push failure publishes only fixed status overla
         "push failed: SSH public-key authentication failed; check ssh-agent and repository access",
         app.pages.changes.status.text(),
     );
-    const detail_message = app.remote_workflow.remote_error_message.?;
+    const detail_message = app.remote_workflow.remote_error_message.?.raw;
     for ([_][]const u8{
         "SSH public-key authentication failed.",
         "ssh-add -l",
@@ -1405,7 +1409,11 @@ test "sensitive diagnostic typed push failure publishes only fixed status overla
     };
     for (canaries) |canary| {
         try std.testing.expect(std.mem.indexOf(u8, app.pages.changes.status.text(), canary) == null);
-        try std.testing.expect(std.mem.indexOf(u8, app.remote_workflow.remote_error_message.?, canary) == null);
+        try std.testing.expect(std.mem.indexOf(
+            u8,
+            app.remote_workflow.remote_error_message.?.raw,
+            canary,
+        ) == null);
         try std.testing.expect(std.mem.indexOf(u8, ctx.clipboardAt(0).?.text, canary) == null);
     }
 }
@@ -1910,7 +1918,10 @@ test "Repository branch switch terminals reload only their caller without activa
         try std.testing.expect(app.pages.repository.pending_document_generation == null);
         if (!success) {
             try std.testing.expectEqual(page.Id.repository, app.overlay.owner_page.?);
-            try std.testing.expectEqualStrings("checkout refused; local changes retained", app.remote_workflow.remote_error_message.?);
+            try std.testing.expectEqualStrings(
+                "checkout refused; local changes retained",
+                app.remote_workflow.remote_error_message.?.raw,
+            );
         }
         // Neither pre-checkout member may publish after the caller reload.
         try app.update(.{ .repository = .{ .manifest_finished = .{
@@ -2295,7 +2306,10 @@ test "History and Compare branch switch terminals keep caller intent and retire 
                 ) != null);
             } else if (!success) {
                 try std.testing.expectEqual(owner, app.overlay.owner_page.?);
-                try std.testing.expectEqualStrings("checkout refused", app.remote_workflow.remote_error_message.?);
+                try std.testing.expectEqualStrings(
+                    "checkout refused",
+                    app.remote_workflow.remote_error_message.?.raw,
+                );
             }
             if (owner == .history) {
                 try std.testing.expectEqual(history_page.CurrentView.diff, history.current_view);

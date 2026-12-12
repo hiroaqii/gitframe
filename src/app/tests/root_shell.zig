@@ -11,6 +11,7 @@ const app_shell_layout = @import("../shell_layout.zig");
 const app_state = @import("../state.zig");
 const selection_action = @import("../selection_action.zig");
 const app_view = @import("../view.zig");
+const ErrorMessage = @import("../workflow/remote_state.zig").ErrorMessage;
 const action_lifecycle = @import("../workflow/action_lifecycle.zig");
 const page = @import("../page.zig");
 const changes_page = @import("../pages/changes.zig");
@@ -1787,6 +1788,43 @@ test "help overlay wheel redraw changes once skips at edge and reverses" {
     try std.testing.expect(app.handleEvent(app_test_support.mouseEvent(content.col + 1, content.row + 2, .left)) == null);
 }
 
+test "metadata display scrolls the complete switch error but copies raw bytes" {
+    const allocator = std.testing.allocator;
+    const controls: [96]u8 = @splat(0x1b);
+    const raw = "begin\x7f\r\n\n" ++ controls ++ "\nend-marker\n";
+    var app: App = .{
+        .terminal_size = .{ .width = 50, .height = 16 },
+        .remote_workflow = .{
+            .remote_error_operation = .switch_branch,
+            .remote_error_message = try ErrorMessage.init(allocator, raw),
+        },
+    };
+    defer app.remote_workflow.deinit(allocator);
+    defer app.shell_effects_state.clipboard_copies.deinit(allocator);
+    app.overlay.openRemoteError(.changes);
+    var ctx: chasen.testing.TestCtx(App.Msg) = undefined;
+    ctx.init(allocator, std.testing.io);
+    defer ctx.deinit();
+
+    const visible = app.remote_workflow.remote_error_message.?.text();
+    try std.testing.expect(std.mem.startsWith(u8, visible, "begin\\x7F\n\n\\x1B"));
+    const limit = app_view.remoteErrorMaxScroll(layoutSize(&app), visible, .switch_branch);
+    const previous = app_view.remoteErrorMaxScroll(layoutSize(&app), raw, .switch_branch);
+    try std.testing.expect(limit > previous);
+    for (0..limit + 1) |_| try app.update(.remote_error_scroll_down, &ctx.ctx);
+    try std.testing.expectEqual(limit, app.overlay.remote_error_scroll);
+
+    var ts: chasen.testing.TestSurface = undefined;
+    try ts.init(50, 16);
+    defer ts.deinit();
+    try app.view(&ts.surface);
+    const snapshot = try ts.snapshot(allocator);
+    defer allocator.free(snapshot);
+    try std.testing.expect(std.mem.indexOf(u8, snapshot, "end-marker") != null);
+    try app.update(.copy_popup, &ctx.ctx);
+    try std.testing.expectEqualStrings(raw, ctx.clipboardAt(0).?.text);
+}
+
 test "remote error overlay wheel redraw changes once skips at edge and reverses" {
     const long_message =
         "line 1\nline 2\nline 3\nline 4\nline 5\n" ++
@@ -1798,7 +1836,7 @@ test "remote error overlay wheel redraw changes once skips at edge and reverses"
         .terminal_size = .{ .width = 100, .height = 8 },
         .remote_workflow = .{
             .remote_error_operation = .push,
-            .remote_error_message = try std.testing.allocator.dupe(u8, long_message),
+            .remote_error_message = try ErrorMessage.init(std.testing.allocator, long_message),
         },
     };
     defer app.remote_workflow.deinit(std.testing.allocator);
@@ -1807,7 +1845,11 @@ test "remote error overlay wheel redraw changes once skips at edge and reverses"
     var ctx: chasen.testing.TestCtx(App.Msg) = undefined;
     ctx.init(std.testing.allocator, std.testing.io);
     defer ctx.deinit();
-    const max_scroll = app_view.remoteErrorMaxScroll(layoutSize(&app), app.remote_workflow.remote_error_message, app.remote_workflow.remote_error_operation);
+    const max_scroll = app_view.remoteErrorMaxScroll(
+        layoutSize(&app),
+        app.remote_workflow.remote_error_message.?.text(),
+        app.remote_workflow.remote_error_operation,
+    );
     try std.testing.expect(max_scroll > 0);
     app.overlay.remote_error_scroll = max_scroll - 1;
     const content = app_shell_layout.contentRect(app.terminal_size);
@@ -1856,7 +1898,7 @@ test "terminal resize clamps remote error scroll" {
         .terminal_size = .{ .width = 40, .height = 8 },
         .remote_workflow = .{
             .remote_error_operation = .push,
-            .remote_error_message = try std.testing.allocator.dupe(u8, long_message),
+            .remote_error_message = try ErrorMessage.init(std.testing.allocator, long_message),
         },
         .overlay = .{ .kind = .remote_error, .remote_error_scroll = 99 },
     };
@@ -1865,7 +1907,11 @@ test "terminal resize clamps remote error scroll" {
     try app.update(.{ .terminal_resized = .{ .width = 100, .height = 12 } }, undefined);
 
     try std.testing.expectEqual(
-        app_view.remoteErrorMaxScroll(layoutSize(&app), app.remote_workflow.remote_error_message, app.remote_workflow.remote_error_operation),
+        app_view.remoteErrorMaxScroll(
+            layoutSize(&app),
+            app.remote_workflow.remote_error_message.?.text(),
+            app.remote_workflow.remote_error_operation,
+        ),
         app.overlay.remote_error_scroll,
     );
 }

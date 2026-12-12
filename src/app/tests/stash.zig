@@ -286,7 +286,11 @@ test "stash confirmation survives auto reload, revalidates targets and refreshes
     try std.testing.expect(!app.action_runtime.view().hasPending());
     try std.testing.expect(app.pages.changes.repository_read_authority.mayStartRepositoryRead());
     try std.testing.expect(app.overlay.isRemoteError());
-    try std.testing.expect(std.mem.indexOf(u8, app.remote_workflow.remote_error_message.?, oid) != null);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        app.remote_workflow.remote_error_message.?.raw,
+        oid,
+    ) != null);
     try std.testing.expectEqual(@as(usize, 3), ctx.pendingTaskCount());
 }
 
@@ -320,7 +324,7 @@ test "stash verification cancellation preserves a known command result and reloa
         } else {
             try std.testing.expectEqualStrings(
                 "save refused\n\nVerification canceled. Inspect Stashes",
-                app.remote_workflow.remote_error_message.?,
+                app.remote_workflow.remote_error_message.?.raw,
             );
         }
     }
@@ -407,7 +411,11 @@ test "stash catalog owns routing and generations; apply cancellation and exact f
     try std.testing.expect(!app.action_runtime.view().hasPending());
     try std.testing.expect(app.overlay.isRemoteError());
     try std.testing.expectEqual(.apply_stash, app.remote_workflow.remote_error_operation.?);
-    try std.testing.expect(std.mem.indexOf(u8, app.remote_workflow.remote_error_message.?, "Stash retained") != null);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        app.remote_workflow.remote_error_message.?.raw,
+        "Stash retained",
+    ) != null);
     try std.testing.expectEqual(@as(usize, 3), ctx.pendingTaskCount());
 }
 

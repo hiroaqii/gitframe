@@ -1853,7 +1853,11 @@ test "remote cancel terminal drops retry authority and requires reload before de
     try std.testing.expect(!app.actionLifecycleView().hasPending());
     try std.testing.expect(!controller.view().canceling());
     try std.testing.expect(app.remote_workflow.push_retry.state == .idle);
-    try std.testing.expect(std.mem.indexOf(u8, app.remote_workflow.remote_error_message.?, "outcome is unknown") != null);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        app.remote_workflow.remote_error_message.?.raw,
+        "outcome is unknown",
+    ) != null);
 }
 
 test "remote uncertain and pre-update stop terminals drop retry authority" {
@@ -1890,7 +1894,11 @@ test "remote uncertain and pre-update stop terminals drop retry authority" {
         try std.testing.expect(!outcome.quit_after_terminal);
         try std.testing.expect(!app.actionLifecycleView().hasPending());
         try std.testing.expect(app.remote_workflow.push_retry.state == .idle);
-        try std.testing.expect(std.mem.indexOf(u8, app.remote_workflow.remote_error_message.?, if (unknown) "unknown" else "before repository updates") != null);
+        try std.testing.expect(std.mem.indexOf(
+            u8,
+            app.remote_workflow.remote_error_message.?.raw,
+            if (unknown) "unknown" else "before repository updates",
+        ) != null);
     }
 }
 

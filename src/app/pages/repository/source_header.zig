@@ -6,7 +6,7 @@
 //! terminal-cell geometry cannot diverge.
 
 const std = @import("std");
-const manifest = @import("../../../repository/manifest.zig");
+const metadata = @import("../../../metadata.zig");
 const local_time = @import("../../../local_time.zig");
 
 pub const minimum_path_width: u16 = 8;
@@ -79,7 +79,7 @@ pub const Presentation = struct {
     ) Presentation {
         return .{
             .raw_path = raw_path,
-            .displayed_path_width = manifest.escapedDisplayWidth(raw_path),
+            .displayed_path_width = metadata.escapedDisplayWidth(raw_path),
             .line_position = line_position,
             .git_state = git_state,
             .commit_fact = commit_fact,
@@ -232,7 +232,7 @@ pub fn layout(width: u16, presentation: Presentation) Layout {
             .width = @intCast(path_end - left_inset),
         },
     };
-    const path_width = manifest.displayWindowWidth(
+    const path_width = metadata.displayWindowWidth(
         presentation.raw_path,
         0,
         result.path_area.width,
@@ -329,7 +329,7 @@ test "repository source header presentation measures escaped raw path" {
         .unavailable,
     );
     try std.testing.expectEqual(
-        manifest.escapedDisplayWidth(presentation.raw_path),
+        metadata.escapedDisplayWidth(presentation.raw_path),
         presentation.displayed_path_width,
     );
     try std.testing.expectEqual(@as(usize, 12), presentation.displayed_path_width);

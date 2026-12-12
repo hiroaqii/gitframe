@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const chasen = @import("chasen");
+const meta_text = @import("../metadata.zig");
 
 pub const Freshness = enum {
     fresh,
@@ -18,6 +19,7 @@ pub const Upstream = union(enum) {
     no_upstream,
 };
 
+/// All name fields in Presentation borrow raw bytes. Only the formatter escapes them.
 pub const BranchHeadContext = struct {
     display_name: []const u8,
     upstream: Upstream,
@@ -86,7 +88,8 @@ fn formatHead(
 
     return switch (head) {
         .branch => |branch| blk: {
-            const name_width = chasen.text.displayWidth(branch.display_name);
+            const name = meta_text.measure(branch.display_name);
+            const name_width = name.columns;
             if (name_width == 0) break :blk null;
 
             var owned_upstream: ?[]u8 = null;
@@ -105,10 +108,14 @@ fn formatHead(
             if (fixed_width > available_width) break :blk null;
 
             const name_available: u16 = @intCast(@as(u32, available_width) - fixed_width);
-            const required_name_width: u16 = if (name_width <= 5) name_width else 5;
+            const required_name_width: u16 = @intCast(@min(name_width, 5));
             if (name_available < required_name_width) break :blk null;
-            const display_name = (try branchNameAlloc(allocator, branch.display_name, name_available)) orelse
-                break :blk null;
+            const display_name = try branchNameAlloc(
+                allocator,
+                branch.display_name,
+                name,
+                name_available,
+            ) orelse break :blk null;
             defer allocator.free(display_name);
             break :blk try std.fmt.allocPrint(allocator, "{s}{s}{s}{s}", .{
                 prefix,
@@ -157,8 +164,10 @@ fn formatComparison(
     const prefix = "BASE ";
     const separator = "  …  HEAD ";
     const freshness = freshnessSuffix(comparison.freshness);
-    const base_width = chasen.text.displayWidth(comparison.base_display_name);
-    const head_width = chasen.text.displayWidth(comparison.head_display_name);
+    const base_name = meta_text.measure(comparison.base_display_name);
+    const head_name = meta_text.measure(comparison.head_display_name);
+    const base_width = base_name.columns;
+    const head_width = head_name.columns;
     if (base_width == 0 or head_width == 0) return null;
 
     const fixed_width = @as(u32, chasen.text.displayWidth(prefix)) +
@@ -167,8 +176,8 @@ fn formatComparison(
     if (fixed_width > available_width) return null;
     const names_available: u16 = @intCast(@as(u32, available_width) - fixed_width);
 
-    const base_min = endpointMinimumWidth(comparison.base_display_name);
-    const head_min = endpointMinimumWidth(comparison.head_display_name);
+    const base_min = endpointMinimumWidth(base_name);
+    const head_min = endpointMinimumWidth(head_name);
     if (@as(u32, base_min) + head_min > names_available) return null;
 
     var base_budget = base_min;
@@ -185,9 +194,19 @@ fn formatComparison(
         }
     }
 
-    const base = (try middleElideAlloc(allocator, comparison.base_display_name, base_budget)) orelse return null;
+    const base = try middleElideAlloc(
+        allocator,
+        comparison.base_display_name,
+        base_name,
+        base_budget,
+    ) orelse return null;
     defer allocator.free(base);
-    const head = (try middleElideAlloc(allocator, comparison.head_display_name, head_budget)) orelse return null;
+    const head = try middleElideAlloc(
+        allocator,
+        comparison.head_display_name,
+        head_name,
+        head_budget,
+    ) orelse return null;
     defer allocator.free(head);
     return try std.fmt.allocPrint(allocator, "{s}{s}{s}{s}{s}", .{
         prefix,
@@ -225,88 +244,72 @@ fn freshnessSuffix(freshness: Freshness) []const u8 {
     };
 }
 
-fn endpointMinimumWidth(text: []const u8) u16 {
-    const width = chasen.text.displayWidth(text);
-    if (width <= 3) return width;
-    return @min(width, @max(@as(u16, 3), elidedEdgeWidth(text)));
+fn endpointMinimumWidth(name: meta_text.Measure) u16 {
+    const edges = name.first +| 1 +| name.last;
+    return @intCast(@min(name.columns, @max(3, edges)));
 }
 
 fn branchNameAlloc(
     allocator: std.mem.Allocator,
     name: []const u8,
+    size: meta_text.Measure,
     available_width: u16,
 ) std.mem.Allocator.Error!?[]u8 {
-    if (chasen.text.displayWidth(name) <= available_width) return try allocator.dupe(u8, name);
-
-    if (std.mem.indexOfScalar(u8, name, '/')) |slash| {
-        const prefix = name[0 .. slash + 1];
-        const tail_source = name[slash + 1 ..];
-        const prefix_width = chasen.text.displayWidth(prefix);
-        const last_width = lastGraphemeWidth(tail_source) orelse 0;
-        if (last_width > 0 and @as(u32, prefix_width) + 1 + last_width <= available_width) {
-            const tail_budget: u16 = @intCast(@as(u32, available_width) - prefix_width - 1);
-            const tail = suffixToWidth(tail_source, tail_budget);
-            if (tail.len > 0) return try std.fmt.allocPrint(allocator, "{s}…{s}", .{ prefix, tail });
+    if (size.columns > available_width) {
+        if (std.mem.indexOfScalar(u8, name, '/')) |slash| {
+            const prefix = meta_text.escapedDisplayWidth(name[0 .. slash + 1]);
+            if (size.last > 0 and prefix +| 1 +| size.last <= available_width) {
+                return elideAlloc(allocator, name, size, @intCast(prefix), available_width);
+            }
         }
     }
-
-    return middleElideAlloc(allocator, name, available_width);
+    return middleElideAlloc(allocator, name, size, available_width);
 }
 
 fn middleElideAlloc(
     allocator: std.mem.Allocator,
-    text: []const u8,
+    raw: []const u8,
+    size: meta_text.Measure,
     available_width: u16,
 ) std.mem.Allocator.Error!?[]u8 {
-    const full_width = chasen.text.displayWidth(text);
-    if (full_width <= available_width) return try allocator.dupe(u8, text);
-
-    const edge_width = elidedEdgeWidth(text);
-    if (edge_width == 0 or available_width < edge_width) return null;
-    const first_width = firstGraphemeWidth(text) orelse return null;
-    const last_width = lastGraphemeWidth(text) orelse return null;
-
-    const content_width = available_width - 1;
-    var prefix_budget: u16 = (content_width + 1) / 2;
-    var suffix_budget: u16 = content_width - prefix_budget;
-    if (prefix_budget < first_width) {
-        prefix_budget = first_width;
-        suffix_budget = content_width - prefix_budget;
+    if (size.columns <= available_width) {
+        return (try meta_text.escapedAlloc(allocator, raw)) orelse try allocator.dupe(u8, raw);
     }
-    if (suffix_budget < last_width) {
-        suffix_budget = last_width;
-        prefix_budget = content_width - suffix_budget;
-    }
+    if (size.first == 0 or size.last == 0) return null;
+    if (@as(u32, size.first) + 1 + size.last > available_width) return null;
 
-    const prefix = chasen.text.clipToWidth(text, prefix_budget);
-    const suffix = suffixToWidth(text, suffix_budget);
+    const left = std.math.clamp(available_width / 2, size.first, available_width - 1 - size.last);
+    return elideAlloc(allocator, raw, size, left, available_width);
+}
+
+fn elideAlloc(
+    allocator: std.mem.Allocator,
+    raw: []const u8,
+    size: meta_text.Measure,
+    left: u16,
+    available_width: u16,
+) std.mem.Allocator.Error!?[]u8 {
+    const right = available_width - 1 - left;
+    const prefix = try meta_text.Clip.window(raw, 0, left).alloc(allocator);
+    defer allocator.free(prefix);
+    const suffix = try meta_text.Clip.window(raw, size.columns - right, right).alloc(allocator);
+    defer allocator.free(suffix);
     if (prefix.len == 0 or suffix.len == 0) return null;
     return try std.fmt.allocPrint(allocator, "{s}…{s}", .{ prefix, suffix });
 }
 
-fn elidedEdgeWidth(text: []const u8) u16 {
-    const first = firstGraphemeWidth(text) orelse return 0;
-    const last = lastGraphemeWidth(text) orelse return 0;
-    return first +| 1 +| last;
-}
-
-fn firstGraphemeWidth(text: []const u8) ?u16 {
-    var iter = chasen.text.graphemeIterator(text);
-    const grapheme = iter.next() orelse return null;
-    return chasen.text.displayWidth(grapheme.bytes(text));
-}
-
-fn lastGraphemeWidth(text: []const u8) ?u16 {
-    var result: ?u16 = null;
-    var iter = chasen.text.graphemeIterator(text);
-    while (iter.next()) |grapheme| result = chasen.text.displayWidth(grapheme.bytes(text));
-    return result;
-}
-
-fn suffixToWidth(text: []const u8, available_width: u16) []const u8 {
-    const full_width = chasen.text.displayWidth(text);
-    if (full_width <= available_width) return text;
-    return chasen.text.dropToWidth(text, full_width - available_width);
+test "page header elides raw endpoint names at escape boundaries" {
+    const input: Presentation = .{ .comparison = .{
+        .base_display_name = "\xfflonglongA",
+        .head_display_name = "b12345678\u{85}",
+        .freshness = .fresh,
+    } };
+    const expected = "BASE \\xFF…A  …  HEAD b…\\xC2\\x85";
+    const width = chasen.text.displayWidth(expected);
+    const result = (try formatAlloc(std.testing.allocator, input, width)).?;
+    defer std.testing.allocator.free(result);
+    try std.testing.expectEqualStrings(expected, result);
+    try std.testing.expect(try formatAlloc(std.testing.allocator, input, width - 1) == null);
 }
 
 test "page header formats HEAD branch variants and whole suffixes" {

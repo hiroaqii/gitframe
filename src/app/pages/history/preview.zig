@@ -6,6 +6,7 @@ const commit_diff = @import("../../../git/commit_diff.zig");
 const git_history = @import("../../../git/history.zig");
 const git_preview = @import("../../../git/history_preview.zig");
 const path_key = @import("../../../path_key.zig");
+const meta_text = @import("../../../metadata.zig");
 const root_capability = @import("../../../repo/root_capability.zig");
 
 pub const cache_entry_limit: usize = 16;
@@ -498,27 +499,55 @@ pub fn summaryForRequest(request: git_history.SelectionRequest, selected_parent_
 /// one ready detail value. This formatter owns no clipboard effect; callers
 /// decide whether and how to dispatch the returned payload.
 pub fn canonicalDetailAlloc(allocator: std.mem.Allocator, detail: git_preview.Detail) ![]u8 {
+    return formatDetailAlloc(allocator, detail, .clipboard);
+}
+
+pub fn displayDetailAlloc(allocator: std.mem.Allocator, detail: git_preview.Detail) ![]u8 {
+    return formatDetailAlloc(allocator, detail, .display);
+}
+
+const DetailFormat = enum {
+    clipboard,
+    display,
+
+    fn field(self: DetailFormat, writer: *std.Io.Writer, bytes: []const u8) !void {
+        switch (self) {
+            .clipboard => try writer.writeAll(bytes),
+            .display => try meta_text.writeField(writer, bytes),
+        }
+    }
+
+    fn identity(self: DetailFormat, writer: *std.Io.Writer, value: git_preview.Identity) !void {
+        try self.field(writer, value.name);
+        try writer.writeAll(" <");
+        try self.field(writer, value.email);
+        try writer.writeByte('>');
+    }
+};
+
+fn formatDetailAlloc(
+    allocator: std.mem.Allocator,
+    detail: git_preview.Detail,
+    format: DetailFormat,
+) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
     switch (detail) {
         .single => |single| {
-            try out.writer.print("Commit: {s}\nAuthor: {s} <{s}>\nAuthorDate: ", .{
-                single.summary.selected_oid.slice(),
-                single.author.name,
-                single.author.email,
-            });
+            try out.writer.print("Commit: {s}\nAuthor: ", .{single.summary.selected_oid.slice()});
+            try format.identity(&out.writer, single.author);
+            try out.writer.writeAll("\nAuthorDate: ");
             try writeTimestamp(&out.writer, single.authored);
-            try out.writer.print("\nCommitter: {s} <{s}>\nCommitDate: ", .{
-                single.committer.name,
-                single.committer.email,
-            });
+            try out.writer.writeAll("\nCommitter: ");
+            try format.identity(&out.writer, single.committer);
+            try out.writer.writeAll("\nCommitDate: ");
             try writeTimestamp(&out.writer, single.committed);
             try out.writer.writeAll("\nBranch tips: ");
-            try writeRefs(&out.writer, single.refs.local_branches);
+            try writeRefs(&out.writer, format, single.refs.local_branches);
             try out.writer.writeAll("\nTags: ");
-            try writeRefs(&out.writer, single.refs.tags);
+            try writeRefs(&out.writer, format, single.refs.tags);
             try out.writer.writeAll("\nRemote tips: ");
-            try writeRefs(&out.writer, single.refs.remote_branches);
+            try writeRefs(&out.writer, format, single.refs.remote_branches);
             try out.writer.writeAll("\nDiff base: ");
             try writeSingleBasis(&out.writer, single.summary);
             try out.writer.writeAll("\nMessage:\n");
@@ -561,11 +590,11 @@ fn pathTokenAlloc(allocator: std.mem.Allocator, path: []const u8, rename_framing
     return path_key.quotedDisplayAlloc(allocator, path);
 }
 
-fn writeRefs(writer: *std.Io.Writer, refs: []const []const u8) !void {
+fn writeRefs(writer: *std.Io.Writer, format: DetailFormat, refs: []const []const u8) !void {
     if (refs.len == 0) return writer.writeAll("—");
     for (refs, 0..) |ref, index| {
         if (index != 0) try writer.writeAll(", ");
-        try writer.writeAll(ref);
+        try format.field(writer, ref);
     }
 }
 
@@ -944,7 +973,7 @@ test "History preview canonical detail is exact for single and range" {
         .parent_count = 2,
         .basis = .{ .object_format = .sha1, .before = .{ .commit = before }, .after = after },
     };
-    const single = try canonicalDetailAlloc(std.testing.allocator, .{ .single = .{
+    var detail: git_preview.Detail = .{ .single = .{
         .summary = single_summary,
         .author = .{ .name = "A U Thor", .email = "author@example.com" },
         .authored = .{ .unix_seconds = 0, .original_offset = "+0900".*, .offset_minutes = 540 },
@@ -952,7 +981,8 @@ test "History preview canonical detail is exact for single and range" {
         .committed = .{ .unix_seconds = 0, .original_offset = "-0230".*, .offset_minutes = -150 },
         .refs = .{ .local_branches = &branches, .tags = &tags, .remote_branches = &.{} },
         .message = "subject\n\nbody",
-    } });
+    } };
+    const single = try canonicalDetailAlloc(std.testing.allocator, detail);
     defer std.testing.allocator.free(single);
     try std.testing.expectEqualStrings(
         "Commit: 2222222222222222222222222222222222222222\n" ++
@@ -965,6 +995,19 @@ test "History preview canonical detail is exact for single and range" {
             "Message:\nsubject\n\nbody",
         single,
     );
+
+    detail.single.refs.local_branches = &.{ "raw\xff", "c\u{85}" };
+    detail.single.author.name = "literal\\xFF";
+    detail.single.message = "leave\\message\nbody";
+    const display = try displayDetailAlloc(std.testing.allocator, detail);
+    defer std.testing.allocator.free(display);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(display));
+    try std.testing.expect(std.mem.indexOf(u8, display, "raw\\xFF, c\\xC2\\x85") != null);
+    try std.testing.expect(std.mem.indexOf(u8, display, "literal\\\\xFF") != null);
+    try std.testing.expect(std.mem.endsWith(u8, display, detail.single.message));
+    const raw = try canonicalDetailAlloc(std.testing.allocator, detail);
+    defer std.testing.allocator.free(raw);
+    try std.testing.expect(std.mem.indexOf(u8, raw, "raw\xff, c\u{85}") != null);
 
     var ordinary_basis: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer ordinary_basis.deinit();

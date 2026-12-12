@@ -1137,7 +1137,10 @@ test "workspace repository commitments advance one authoritative epoch" {
     try std.testing.expect(!app.overlay.isSwitchBranch());
 
     app.remote.remote_error_operation = .push;
-    app.remote.remote_error_message = try allocator.dupe(u8, "old repository push failure");
+    app.remote.remote_error_message = try remote_state.ErrorMessage.init(
+        allocator,
+        "old repository push failure",
+    );
     app.overlay.openRemoteError(.changes);
     const deferred_identity = app.pages.changes.activation.currentIdentity().?;
     app.pages.changes.deferred_source_apply = .{

@@ -119,6 +119,7 @@ test {
     _ = @import("process/runner.zig");
     _ = @import("repo/state.zig");
     _ = @import("repo/root_capability.zig");
+    _ = @import("metadata.zig");
     _ = @import("repository/manifest.zig");
     _ = @import("repository/change_index.zig");
     _ = @import("repository/document.zig");

@@ -4,6 +4,7 @@ const std = @import("std");
 const chasen = @import("chasen");
 const branch_picker = @import("../../branch_picker.zig");
 const draw = @import("draw");
+const meta_text = @import("../../../metadata.zig");
 const theme = @import("theme");
 const keymap = @import("keymap");
 const compare_page = @import("../compare.zig");
@@ -104,12 +105,18 @@ pub fn viewBasePicker(app: Context, surface: *chasen.Surface) !void {
 
     if (app.page.basis) |basis| {
         if (next_row < body_end) {
-            const base = try std.fmt.allocPrint(content.frameAllocator(), "Current Base: {s}  merge destination", .{basis.base.display_name});
+            const arena = content.frameAllocator();
+            const base = try std.fmt.allocPrint(arena, "Current Base: {s}  merge destination", .{
+                try meta_text.field(arena, basis.base.display_name),
+            });
             try draw.copyClippedTextAt(&content, 0, next_row, base, app.palette.style(.muted));
             next_row += 1;
         }
         if (next_row < body_end) {
-            const head = try std.fmt.allocPrint(content.frameAllocator(), "Compare: {s}  current HEAD", .{basis.head_display});
+            const arena = content.frameAllocator();
+            const head = try std.fmt.allocPrint(arena, "Compare: {s}  current HEAD", .{
+                try meta_text.field(arena, basis.head_display),
+            });
             try draw.copyClippedTextAt(&content, 0, next_row, head, app.palette.style(.muted));
             next_row += 1;
         }
@@ -127,8 +134,12 @@ pub fn viewBasePicker(app: Context, surface: *chasen.Surface) !void {
     }
     if (picker.selectedItem()) |item| {
         if (next_row < body_end) {
-            const full_ref = try std.fmt.allocPrint(content.frameAllocator(), "Full ref  {s}", .{item.full_ref});
-            try draw.copyClippedTextAt(&content, 0, next_row, full_ref, app.palette.style(.muted));
+            const label = "Full ref  ";
+            const style = app.palette.style(.muted);
+            try draw.copyClippedTextAt(&content, 0, next_row, label, style);
+            const available: u16 = size.width -| @as(u16, label.len);
+            const clip = meta_text.Clip.head(item.full_ref, 0, available);
+            try clip.draw(&content, .{ .col = label.len, .row = next_row }, style);
             next_row += 1;
         }
         if (next_row < body_end) {
@@ -148,7 +159,8 @@ pub fn viewBasePicker(app: Context, surface: *chasen.Surface) !void {
         if (picker.loading) {
             try draw.copyClippedTextAt(&content, 0, list_start, "Loading local and remote branches...", app.palette.style(.prompt));
         } else if (picker.failureText()) |message| {
-            try draw.copyClippedTextAt(&content, 0, list_start, firstLine(message), app.palette.style(.danger));
+            const clip = meta_text.Clip.head(firstLine(message), 0, size.width);
+            try clip.draw(&content, .{ .col = 0, .row = list_start }, app.palette.style(.danger));
         } else if (list == null or list.?.branches.len == 0) {
             try draw.copyClippedTextAt(&content, 0, list_start, "No local or remote branches", app.palette.style(.muted));
         } else if (visible_count == 0) {
@@ -180,8 +192,8 @@ pub fn viewBasePicker(app: Context, surface: *chasen.Surface) !void {
         }
         const branch_end = time_col -| 1;
         if (branch_end > branch_col) {
-            var branch_surface = content.child(.{ .col = branch_col, .row = list_start + row, .width = branch_end - branch_col, .height = 1 });
-            try draw.copyClippedTextAt(&branch_surface, 0, 0, item.name, style);
+            const clip = meta_text.Clip.head(item.name, 0, branch_end - branch_col);
+            try clip.draw(&content, .{ .col = branch_col, .row = list_start + row }, style);
         }
     }
     const footer = if (picker.input_mode == .query)
@@ -263,21 +275,31 @@ fn viewInitialFailure(app: Context, surface: *chasen.Surface) !void {
     const message = if (app.page.basis_failure) |failure|
         try basisFailureText(surface.frameAllocator(), failure)
     else
-        firstLine(app.page.load_failure.?);
+        try meta_text.field(surface.frameAllocator(), firstLine(app.page.load_failure.?));
     const row = size.height / 2;
     try draw.copyClippedTextAt(surface, 1, row, message, app.palette.boldStyle(.danger));
     if (row + 2 < size.height) try draw.copyClippedTextAt(surface, 1, row + 2, "Press m to choose a base or r to retry.", app.palette.style(.muted));
 }
 
 fn basisFailureText(allocator: std.mem.Allocator, failure: compare_page.BasisFailureState) ![]const u8 {
+    const base = try meta_text.field(allocator, failure.attempted.display_name);
     return switch (failure.kind) {
-        .missing_base_ref => try std.fmt.allocPrint(allocator, "base {s} not found", .{failure.attempted.display_name}),
-        .no_merge_base => try std.fmt.allocPrint(allocator, "no merge base with {s} (shallow clone may have insufficient history)", .{failure.attempted.display_name}),
+        .missing_base_ref => try std.fmt.allocPrint(allocator, "base {s} not found", .{base}),
+        .no_merge_base => try std.fmt.allocPrint(
+            allocator,
+            "no merge base with {s} (shallow clone may have insufficient history)",
+            .{base},
+        ),
         .head_unresolved => "HEAD could not be resolved",
     };
 }
 
-fn emptyStateMessage(allocator: std.mem.Allocator, base: []const u8, ahead: usize) !diff_surface.view.StateMessage {
+fn emptyStateMessage(
+    allocator: std.mem.Allocator,
+    raw_base: []const u8,
+    ahead: usize,
+) !diff_surface.view.StateMessage {
+    const base = try meta_text.field(allocator, raw_base);
     if (ahead == 0) return .{
         .title = try std.fmt.allocPrint(allocator, "Up to date with {s}", .{base}),
         .body = try std.fmt.allocPrint(allocator, "No commits are ahead of {s}.", .{base}),

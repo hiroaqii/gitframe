@@ -6,6 +6,7 @@ const chasen = @import("chasen");
 const ui = chasen.ui;
 const text_presentation = ui.text_presentation;
 const draw = @import("draw");
+const meta_text = @import("../../../metadata.zig");
 const keymap = @import("keymap");
 const local_time = @import("../../../local_time.zig");
 const diff_surface = @import("../../diff_surface.zig");
@@ -533,7 +534,7 @@ const DetailProjection = struct {
 
     fn init(allocator: std.mem.Allocator, detail: git_preview.Detail) !DetailProjection {
         var result: DetailProjection = .{
-            .payload = try history_page.preview.canonicalDetailAlloc(allocator, detail),
+            .payload = try history_page.preview.displayDetailAlloc(allocator, detail),
         };
         errdefer allocator.free(result.payload);
         var remaining: []const u8 = result.payload;
@@ -802,11 +803,16 @@ fn viewPicker(context: ViewContext, surface: *chasen.Surface, pane_active: bool)
     }
     if (page.catalog_hidden) {
         const title = if (page.currentHeadContext()) |snapshot|
-            try std.fmt.allocPrint(surface.frameAllocator(), "History  {s}", .{try headContextLabel(surface.frameAllocator(), snapshot)})
+            try std.fmt.allocPrint(surface.frameAllocator(), "History  {s}", .{
+                try meta_text.field(
+                    surface.frameAllocator(),
+                    try headContextLabel(surface.frameAllocator(), snapshot),
+                ),
+            })
         else
             "History";
         const message = if (page.load_state == .failed)
-            page.status.text()
+            try meta_text.field(surface.frameAllocator(), page.status.text())
         else
             "Loading current commit history…";
         const previous = if (page.accepted) |accepted|
@@ -826,6 +832,7 @@ fn viewPicker(context: ViewContext, surface: *chasen.Surface, pane_active: bool)
         return;
     }
     if (page.catalog.snapshot == null) {
+        const status = try meta_text.field(surface.frameAllocator(), page.status.text());
         if (page.load_state == .failed) {
             const hint = if (page.accepted) |accepted|
                 try std.fmt.allocPrint(
@@ -835,9 +842,9 @@ fn viewPicker(context: ViewContext, surface: *chasen.Surface, pane_active: bool)
                 )
             else
                 "r: retry";
-            drawState(surface, context.palette, "History unavailable", page.status.text(), hint);
+            drawState(surface, context.palette, "History unavailable", status, hint);
         } else if (page.load_state == .idle) {
-            drawState(surface, context.palette, "History", page.status.text(), "r: retry");
+            drawState(surface, context.palette, "History", status, "r: retry");
         } else {
             drawState(surface, context.palette, "History", "Loading commit history…", "Esc: cancel");
         }
@@ -1053,7 +1060,10 @@ fn drawCatalogContext(
     const base = try std.fmt.allocPrint(
         allocator,
         "{s} · {s}",
-        .{ repository_name, try catalogHeadContextLabel(allocator, snapshot) },
+        .{
+            repository_name,
+            try meta_text.field(allocator, try catalogHeadContextLabel(allocator, snapshot)),
+        },
     );
     var left = base;
     if (page.catalog.capped) {
@@ -1157,7 +1167,7 @@ fn previousDiffLabel(allocator: std.mem.Allocator, accepted: history_page.Accept
         .branch => |branch| try std.fmt.allocPrint(
             allocator,
             "{s} @ {s}",
-            .{ branch, accepted.request.snapshot_head.short() },
+            .{ try meta_text.field(allocator, branch), accepted.request.snapshot_head.short() },
         ),
         .detached => try std.fmt.allocPrint(
             allocator,
@@ -1167,7 +1177,7 @@ fn previousDiffLabel(allocator: std.mem.Allocator, accepted: history_page.Accept
         .unborn => |branch| try std.fmt.allocPrint(
             allocator,
             "{s} @ {s}",
-            .{ branch, accepted.request.snapshot_head.short() },
+            .{ try meta_text.field(allocator, branch), accepted.request.snapshot_head.short() },
         ),
     };
     return std.fmt.allocPrint(allocator, "Previous diff: {s}", .{context});
@@ -1206,12 +1216,10 @@ fn drawCommitRow(
         if (formatted_date) |*value| value[0..] else "—",
         presentation.style(palette, .history_date),
     );
-    try drawClippedField(
+    const author = meta_text.Clip.head(record.author, 0, layout.author.width);
+    try author.draw(
         surface,
-        layout.author.col,
-        row,
-        layout.author.width,
-        record.author,
+        .{ .col = layout.author.col, .row = row },
         presentation.style(palette, .info),
     );
     try drawClippedField(
@@ -1234,34 +1242,33 @@ fn drawSummaryFields(
     presentation: CatalogRowPresentation,
 ) !void {
     if (field.width == 0) return;
-    if (record.decorations.len == 0) {
-        try drawClippedField(
-            surface,
-            field.col,
-            row,
-            field.width,
-            record.subject,
-            presentation.style(palette, .foreground),
-        );
-        return;
+    var subject = field;
+    if (record.decorations.len != 0) {
+        const style = presentation.style(palette, .prompt);
+        const refs_width = meta_text.escapedDisplayWidth(record.decorations) +| 2;
+        if (refs_width > field.width) {
+            if (field.width == 1) {
+                _ = surface.borrowTextAt(.{ .col = field.col, .row = row }, "…", style);
+                return;
+            }
+            _ = surface.borrowTextAt(.{ .col = field.col, .row = row }, "[", style);
+            const refs = meta_text.Clip.head(record.decorations, 0, field.width - 1);
+            try refs.draw(surface, .{ .col = field.col + 1, .row = row }, style);
+            return;
+        }
+        const arena = surface.frameAllocator();
+        const refs = try std.fmt.allocPrint(arena, "[{s}]", .{
+            try meta_text.field(arena, record.decorations),
+        });
+        _ = surface.borrowTextAt(.{ .col = field.col, .row = row }, refs, style);
+        const occupied: u16 = @intCast(refs_width);
+        subject.col +|= occupied +| 1;
+        subject.width -|= occupied +| 1;
     }
-
-    const refs = try std.fmt.allocPrint(surface.frameAllocator(), "[{s}]", .{record.decorations});
-    const refs_width = chasen.text.displayWidth(refs);
-    if (refs_width >= field.width) {
-        try drawClippedField(surface, field.col, row, field.width, refs, presentation.style(palette, .prompt));
-        return;
-    }
-
-    try drawClippedField(surface, field.col, row, refs_width, refs, presentation.style(palette, .prompt));
-    const subject_col = field.col +| refs_width +| 1;
-    const subject_width = field.width -| refs_width -| 1;
-    try drawClippedField(
+    const text = meta_text.Clip.head(record.subject, 0, subject.width);
+    try text.draw(
         surface,
-        subject_col,
-        row,
-        subject_width,
-        record.subject,
+        .{ .col = subject.col, .row = row },
         presentation.style(palette, .foreground),
     );
 }

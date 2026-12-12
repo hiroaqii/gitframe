@@ -24,6 +24,7 @@ const file_tree = @import("../file_tree.zig");
 const diff_render = @import("../diff/render.zig");
 const diff_surface = @import("diff_surface.zig");
 const draw = @import("draw");
+const meta_text = @import("../metadata.zig");
 const keymap = @import("keymap");
 const repo_state = @import("../repo/state.zig");
 const theme = @import("theme");
@@ -656,22 +657,12 @@ fn projectFooter(
             .text = text,
             .style = app.theme.style(.prompt),
         });
-    } else if (app.status.text().len > 0) {
-        if (footer_segments.len < footer_segments.items.len) {
-            status_segment = footer_segments.len;
-            footer_segments.append(.{
-                .text = app.status.text(),
-                .style = app.theme.style(.prompt),
-            });
-        }
-    } else if (app.page_status) |page_status| {
-        if (page_status.text().len > 0 and footer_segments.len < footer_segments.items.len) {
-            status_segment = footer_segments.len;
-            footer_segments.append(.{
-                .text = page_status.text(),
-                .style = app.theme.style(.prompt),
-            });
-        }
+    } else if (app_state.resolveVisibleStatus(app.status, app.page_status)) |visible| {
+        status_segment = footer_segments.len;
+        footer_segments.append(.{
+            .text = statusLine(visible.text),
+            .style = app.theme.style(.prompt),
+        });
     }
 
     footer_segments.fit(width -| essential_reserve);
@@ -742,6 +733,7 @@ const FooterDropPriority = enum {
     source,
 };
 
+/// Footer metadata is raw until it enters the shared measurement/drawing path.
 const FooterSegment = struct {
     text: []const u8,
     style: chasen.TextStyle,
@@ -784,8 +776,8 @@ const FooterSegments = struct {
         var result: usize = 0;
         for (self.items[0..self.len]) |item| {
             if (!item.visible) continue;
-            if (result > 0) result += 2;
-            result += chasen.text.displayWidth(item.text);
+            if (result > 0) result +|= 2;
+            result +|= meta_text.escapedDisplayWidth(item.text);
         }
         return @intCast(@min(result, std.math.maxInt(u16)));
     }
@@ -793,39 +785,37 @@ const FooterSegments = struct {
     fn requiredWidth(self: *const FooterSegments) u16 {
         const content_width = self.contentWidth();
         if (content_width == 0) return 0;
-        return content_width + 1;
+        return content_width +| 1;
     }
 
     fn render(self: *const FooterSegments, surface: *chasen.Surface, width: u16) void {
-        var col: u16 = 1;
-        for (self.items[0..self.len]) |item| {
-            if (!item.visible or item.text.len == 0) continue;
-            if (col >= width) return;
-            draw.copyClippedTextAt(surface, col, 0, item.text, item.style) catch {};
-            const segment_width = chasen.text.displayWidth(item.text);
-            col +|= @intCast(@min(segment_width + 2, std.math.maxInt(u16)));
-        }
+        _ = self.layout(surface, null, width);
     }
 
-    fn renderedRange(self: *const FooterSegments, target_index: usize, width: u16) ?FooterCellRange {
+    fn renderedRange(self: *const FooterSegments, index: usize, width: u16) ?FooterCellRange {
+        return self.layout(null, index, width);
+    }
+
+    fn layout(
+        self: *const FooterSegments,
+        surface: ?*chasen.Surface,
+        target: ?usize,
+        width: u16,
+    ) ?FooterCellRange {
         var col: u16 = 1;
         for (self.items[0..self.len], 0..) |item, index| {
             if (!item.visible or item.text.len == 0) continue;
-            if (col >= width) return null;
-            const available = width - col;
-            const clipped = chasen.text.clipToWidthWithMarker(item.text, available, "…");
-            const drawn_width: u16 = @intCast(
-                chasen.text.displayWidth(clipped.prefix) + chasen.text.displayWidth(clipped.marker),
-            );
-            if (index == target_index) {
-                if (drawn_width == 0) return null;
-                return .{
-                    .start_col = col,
-                    .end_col = col + drawn_width,
-                };
+            if (col >= width) break;
+            const clip = meta_text.Clip.head(item.text, 0, width - col);
+            if (surface) |sfc| {
+                clip.draw(sfc, .{ .col = col, .row = 0 }, item.style) catch return null;
             }
-            const segment_width = chasen.text.displayWidth(item.text);
-            col +|= @intCast(@min(segment_width + 2, std.math.maxInt(u16)));
+            const end = col + clip.width();
+            if (target == index) {
+                return if (end == col) null else .{ .start_col = col, .end_col = end };
+            }
+            if (clip.after.len != 0) break;
+            col = end +| 2;
         }
         return null;
     }
@@ -834,6 +824,11 @@ const FooterSegments = struct {
         return self.requiredWidth();
     }
 };
+
+fn statusLine(raw: []const u8) []const u8 {
+    const end = std.mem.indexOfScalar(u8, raw, '\n') orelse return raw;
+    return meta_text.beforeLf(raw[0..end]);
+}
 
 fn gitActionSpinnerText(app: Context, allocator: std.mem.Allocator) ?[]const u8 {
     const presentation = app.action.spinnerPresentation() orelse return null;
@@ -847,7 +842,7 @@ fn gitActionSpinnerText(app: Context, allocator: std.mem.Allocator) ?[]const u8 
         }) catch "canceling...";
     }
     const label = if (visibleStatus(app).len > 0)
-        visibleStatus(app)
+        statusLine(visibleStatus(app))
     else
         pendingActionFallbackLabel(presentation.kind);
     return std.fmt.allocPrint(allocator, "{s} {s}{s}", .{
@@ -973,7 +968,10 @@ fn viewRepoPicker(app: Context, surface: *chasen.Surface) !void {
     const layout = repoPickerLayout(size.height, has_path_status);
     const list_title = try app_repo_picker.listTitle(
         content.frameAllocator(),
-        app.repo_picker_pending_workspace_root,
+        if (app.repo_picker_pending_workspace_root) |root|
+            try meta_text.field(content.frameAllocator(), root)
+        else
+            null,
         app.committed_repo_discovery_kind,
         app.repo_picker_has_recent,
     );
@@ -1043,7 +1041,8 @@ fn viewRepoPicker(app: Context, surface: *chasen.Surface) !void {
             .width = size.width -| repo_picker_list_label_col,
             .height = 1,
         });
-        try draw.copyClippedTextAt(&label_area, 0, 0, label, style);
+        const name = meta_text.Clip.head(label, 0, label_area.size().width);
+        try name.draw(&label_area, .{ .col = 0, .row = 0 }, style);
     }
 
     if (layout.detail_row) |detail_row| {
@@ -1069,7 +1068,8 @@ fn viewRepoPicker(app: Context, surface: *chasen.Surface) !void {
                     .width = detail_text_width,
                     .height = 1,
                 });
-                try draw.copyClippedTextAt(&detail_area, 0, 0, detail, app.theme.style(.muted));
+                const clip = meta_text.Clip.head(detail, 0, detail_text_width);
+                try clip.draw(&detail_area, .{ .col = 0, .row = 0 }, app.theme.style(.muted));
             }
         }
         if (position_width > 0 and size.width > position_width) {
@@ -1263,7 +1263,8 @@ fn viewDiscardConfirmation(app: Context, surface: *chasen.Surface) !void {
 
     try drawCenteredText(&content, 0, "This will discard unstaged tracked changes.", app.theme.style(.danger));
     if (size.height > 2) {
-        try drawCenteredLabelValue(&content, 2, "File:", confirmation.path, .{ .bold = true }, .{});
+        const path = try meta_text.field(content.frameAllocator(), confirmation.path);
+        try drawCenteredLabelValue(&content, 2, "File:", path, .{ .bold = true }, .{});
     }
     if (size.height > 4) {
         try drawCenteredText(&content, 4, "Enter: discard    Esc/q: cancel", app.theme.style(.danger));
@@ -1441,7 +1442,10 @@ fn viewCreateStash(app: Context, surface: *chasen.Surface) !void {
     var content = frame.contentSurface();
     const size = content.size();
     var branch_buffer: [96]u8 = undefined;
-    const branch = try std.fmt.allocPrint(content.frameAllocator(), "Branch: {s}", .{dialog.snapshot.branchLabel(&branch_buffer)});
+    const label = dialog.snapshot.branchLabel(&branch_buffer);
+    const branch = try std.fmt.allocPrint(content.frameAllocator(), "Branch: {s}", .{
+        try meta_text.field(content.frameAllocator(), label),
+    });
     try draw.copyClippedTextAt(&content, 0, 0, branch, app.theme.boldStyle(.accent));
     const target = app.stash_target;
     const target_matches = if (target) |value| dialog.snapshot.matchesTarget(value.branch, value.oid) else false;
@@ -1527,7 +1531,12 @@ fn viewPushConfirmation(app: Context, surface: *chasen.Surface) !void {
     var content = frame.contentSurface();
     const size = content.size();
 
-    const target = try std.fmt.allocPrint(content.frameAllocator(), "{s} -> {s}/{s}", .{ confirmation.branch, confirmation.remote, confirmation.remote_branch });
+    const arena = content.frameAllocator();
+    const target = try std.fmt.allocPrint(arena, "{s} -> {s}/{s}", .{
+        try meta_text.field(arena, confirmation.branch),
+        try meta_text.field(arena, confirmation.remote),
+        try meta_text.field(arena, confirmation.remote_branch),
+    });
     const detail = switch (confirmation.mode) {
         .upstream => if (confirmation.ahead_behind) |ahead_behind|
             try std.fmt.allocPrint(content.frameAllocator(), "ahead {d} / behind {d}", .{ ahead_behind.ahead, ahead_behind.behind })
@@ -1563,7 +1572,11 @@ fn viewPullConfirmation(app: Context, surface: *chasen.Surface) !void {
     var content = frame.contentSurface();
     const size = content.size();
 
-    const target = try std.fmt.allocPrint(content.frameAllocator(), "Fetch {s}, then fast-forward {s} if behind?", .{ confirmation.remote, confirmation.branch });
+    const arena = content.frameAllocator();
+    const target = try std.fmt.allocPrint(arena, "Fetch {s}, then fast-forward {s} if behind?", .{
+        try meta_text.field(arena, confirmation.remote),
+        try meta_text.field(arena, confirmation.branch),
+    });
     const counts = try std.fmt.allocPrint(content.frameAllocator(), "ahead {d} / behind {d}", .{ confirmation.ahead, confirmation.behind });
     const line_count: u16 = 5;
     const start_row: u16 = if (size.height > line_count) (size.height - line_count) / 2 else 0;
@@ -1586,7 +1599,10 @@ fn viewBranchSwitchPopup(app: Context, surface: *chasen.Surface) !void {
     if (size.height == 0) return;
     const body_end = size.height -| branch_picker.footer_rows;
 
-    const subtitle = try std.fmt.allocPrint(content.frameAllocator(), "Current branch: {s}", .{if (state.loading) "loading..." else state.current_branch});
+    const arena = content.frameAllocator();
+    const subtitle = try std.fmt.allocPrint(arena, "Current branch: {s}", .{
+        if (state.loading) "loading..." else try meta_text.field(arena, state.current_branch),
+    });
     if (body_end > 0) try draw.copyClippedTextAt(&content, 0, 0, subtitle, app.theme.style(.muted));
     if (state.loading) {
         if (body_end > 3) try draw.copyClippedTextAt(&content, 0, 3, "Loading local branches...", app.theme.style(.prompt));
@@ -1619,7 +1635,8 @@ fn viewBranchSwitchPopup(app: Context, surface: *chasen.Surface) !void {
         if (body_end > 4) {
             if (action == .open_worktree) {
                 try draw.copyClippedTextAt(&content, 0, 4, "Worktree: ", app.theme.style(.muted));
-                try draw.copyTailClippedTextAt(&content, 10, 4, branch.worktree_path.?, app.theme.style(.muted));
+                const path = meta_text.Clip.tail(branch.worktree_path.?, size.width -| 10);
+                try path.draw(&content, .{ .col = 10, .row = 4 }, app.theme.style(.muted));
             } else {
                 try draw.copyClippedTextAt(&content, 0, 4, "@: open worktree (changes stay here)", app.theme.style(.muted));
             }
@@ -1680,17 +1697,10 @@ fn viewBranchSwitchPopup(app: Context, surface: *chasen.Surface) !void {
         const branch_col: u16 = @min(size.width, 4);
         const branch_end = if (time_field_width > 0) time_col -| 1 else size.width;
         if (branch_end > branch_col) {
-            var branch_surface = content.child(.{
-                .col = branch_col,
-                .row = list_start + row,
-                .width = branch_end - branch_col,
-                .height = 1,
-            });
-            try draw.copyClippedTextAt(
-                &branch_surface,
-                0,
-                0,
-                branch.name,
+            const name = meta_text.Clip.head(branch.name, 0, branch_end - branch_col);
+            try name.draw(
+                &content,
+                .{ .col = branch_col, .row = list_start + row },
                 if (focused) app.theme.boldStyle(.accent) else chasen.TextStyle{},
             );
         }
@@ -1937,11 +1947,11 @@ fn drawCenteredLabelValue(surface: *chasen.Surface, row: u16, label: []const u8,
     const gap_width: u16 = 1;
     const label_width = chasen.text.displayWidth(label);
     const value_width = chasen.text.displayWidth(value);
-    const line_width = label_width + gap_width + value_width;
+    const line_width = label_width +| gap_width +| value_width;
     var col: u16 = if (line_width < size.width) (size.width - line_width) / 2 else 0;
 
     try draw.copyClippedTextAt(surface, col, row, label, label_style);
-    col +|= @intCast(label_width + gap_width);
+    col +|= label_width +| gap_width;
     if (col < size.width) try draw.copyClippedTextAt(surface, col, row, value, value_style);
 }
 
@@ -2450,6 +2460,25 @@ test "footer segment fit includes left inset" {
 
     try std.testing.expectEqual(@as(u16, 3), segments.requiredWidth());
     try std.testing.expect(!segments.items[1].visible);
+}
+
+test "footer status target uses escaped cells but copies the original diagnostic" {
+    const raw = "a\x1bb\xff\\x1B\r\r\nsecond";
+    const display = "a\\x1Bb\\xFF\\\\x1B\\x0D";
+    var app: ShellViewTestHarness = .{ .terminal_size = .{ .width = 120, .height = 8 } };
+    app.status.set("{s}", .{raw});
+    const context = app.context();
+    const target = footerStatusTarget(context, 120) orelse return error.ExpectedFooterStatusTarget;
+    var ts: chasen.testing.TestSurface = undefined;
+    try ts.init(120, 1);
+    defer ts.deinit();
+    viewFooter(context, &ts.surface);
+    const snapshot = try ts.snapshot(std.testing.allocator);
+    defer std.testing.allocator.free(snapshot);
+    try std.testing.expectEqualStrings(raw, target.text);
+    try std.testing.expectEqualStrings(display, snapshot[target.start_col..target.end_col]);
+    try std.testing.expect(!target.contains(target.end_col));
+    try std.testing.expect(std.mem.indexOf(u8, snapshot, "second") == null);
 }
 
 test "footer status target matches clipped rendered cells and retains full text" {
