@@ -569,6 +569,80 @@ fn drainChangesTasks(app: *App, ctx: *chasen.testing.TestCtx(App.Msg)) !void {
     return error.UnexpectedChangesReloadLoop;
 }
 
+fn initWorkflowChanges(dir: std.Io.Dir) !App {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const root = try dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(root);
+    var app: App = .{
+        .allocator = allocator,
+        .config = .{ .source = .unstaged },
+        .terminal_size = .{ .width = 120, .height = 32 },
+    };
+    errdefer app.deinit(.{ .allocator = allocator, .io = io });
+    app.repo_session.repo_state.discovery = try testSingleRepoDiscovery(allocator, root);
+    app.repo_session.repo_state.root = try repo_root_capability.RootCapability.openCanonical(root);
+    activateChanges(&app);
+    return app;
+}
+
+test "changes sidebar keeps the second mixed or staged file selected on reload" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const gap = "2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n";
+    const worktree = "ONE\n" ++ gap ++ "TWELVE\n";
+    try checkWorkflowGit(tmp.dir, &.{ "git", "init", "--initial-branch=main" }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "old\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "z", .data = "one\n" ++ gap ++ "twelve\n" });
+    try checkWorkflowGit(tmp.dir, &.{ "git", "add", "--", "a", "z" }, null);
+    try checkWorkflowGit(tmp.dir, &.{
+        "git",    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-m", "base",
+    }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "new\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "z", .data = worktree });
+
+    var app = try initWorkflowChanges(tmp.dir);
+    defer app.deinit(.{ .allocator = allocator, .io = io });
+    var ctx: chasen.testing.TestCtx(App.Msg) = undefined;
+    ctx.init(allocator, io);
+    defer ctx.deinit();
+    const reload = chasen.Event{ .key_press = .{ .codepoint = 'r' } };
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainChangesTasks(&app, &ctx);
+    for ([_]u21{ 'j', chasen.Key.tab, ' ' }) |key| {
+        try app.update(app.handleEvent(.{ .key_press = .{ .codepoint = key } }).?, &ctx.ctx);
+    }
+    try drainChangesTasks(&app, &ctx);
+    try checkWorkflowGit(tmp.dir, &.{ "git", "show", ":z" }, "ONE\n" ++ gap ++ "twelve\n");
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainChangesTasks(&app, &ctx);
+
+    for ([_]u21{ 'J', ' ' }) |key| {
+        try app.update(app.handleEvent(.{ .key_press = .{ .codepoint = key } }).?, &ctx.ctx);
+    }
+    try drainChangesTasks(&app, &ctx);
+    try checkWorkflowGit(tmp.dir, &.{ "git", "show", ":z" }, worktree);
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    try drainChangesTasks(&app, &ctx);
+    const navigation = changesNavigation(&app).view();
+    try std.testing.expectEqualStrings("z", navigation.selectedStagePathKey().?);
+
+    // Let the staged preview finish before status, reversing the normal test order.
+    try app.update(app.handleEvent(reload).?, &ctx.ctx);
+    var status = ctx.takeTask(0).?;
+    defer status.deinit();
+    try drainChangesTasks(&app, &ctx);
+    try std.testing.expect(app.pages.changes.status_load.isPending());
+    try std.testing.expectEqualStrings("z", navigation.selectedStagePathKey().?);
+    try std.testing.expect(navigation.activeCachedDiffProjection() != null);
+    try app.update(try status.run(), &ctx.ctx);
+    try drainChangesTasks(&app, &ctx);
+    try std.testing.expectEqualStrings("z", navigation.selectedStagePathKey().?);
+}
+
 test "unstaging the last mixed hunk restores both hunks and targets the same change" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -590,17 +664,8 @@ test "unstaging the last mixed hunk restores both hunks and targets the same cha
     try checkWorkflowGit(tmp.dir, &.{ "git", "add", "--", "a" }, null);
     try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = worktree });
 
-    const root = try tmp.dir.realPathFileAlloc(io, ".", allocator);
-    defer allocator.free(root);
-    var app: App = .{
-        .allocator = allocator,
-        .config = .{ .source = .unstaged },
-        .terminal_size = .{ .width = 120, .height = 32 },
-    };
+    var app = try initWorkflowChanges(tmp.dir);
     defer app.deinit(.{ .allocator = allocator, .io = io });
-    app.repo_session.repo_state.discovery = try testSingleRepoDiscovery(allocator, root);
-    app.repo_session.repo_state.root = try repo_root_capability.RootCapability.openCanonical(root);
-    activateChanges(&app);
     var ctx: chasen.testing.TestCtx(App.Msg) = undefined;
     ctx.init(allocator, io);
     defer ctx.deinit();
