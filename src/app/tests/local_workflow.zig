@@ -537,3 +537,97 @@ test "canceling amend confirmation keeps commit panel draft" {
     try std.testing.expectEqual(app_commit_panel.Mode.amend, app.local_workflow.commit_panel.mode);
     try std.testing.expectEqualStrings("x", app.local_workflow.commit_panel.subject.slice());
 }
+
+fn checkWorkflowGit(
+    dir: std.Io.Dir,
+    argv: []const []const u8,
+    expected: ?[]const u8,
+) !void {
+    const git = @import("../../git/command.zig");
+    const allocator = std.testing.allocator;
+    var environment = try git.LocalGitEnvironment.initFromParent(allocator, null);
+    defer environment.deinit();
+    const result = try git.runCaptured(allocator, std.testing.io, .{
+        .cwd = dir,
+        .environment = &environment,
+    }, .{
+        .argv = argv,
+        .stdout_limit = .limited(4096),
+        .stderr_limit = .limited(4096),
+    });
+    defer result.deinit(allocator);
+    try std.testing.expect(result.term == .exited and result.term.exited == 0);
+    if (expected) |bytes| try std.testing.expectEqualStrings(bytes, result.stdout);
+}
+
+fn drainChangesTasks(app: *App, ctx: *chasen.testing.TestCtx(App.Msg)) !void {
+    for (0..32) |_| {
+        var task = ctx.takeTask(0) orelse return;
+        defer task.deinit();
+        try app.update(try task.run(), &ctx.ctx);
+    }
+    return error.UnexpectedChangesReloadLoop;
+}
+
+test "unstaging the last mixed hunk restores both hunks and targets the same change" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const gap = "2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n";
+    const base = "one\n" ++ gap ++ "twelve\n";
+    const staged = "ONE\n" ++ gap ++ "twelve\n";
+    const worktree = "ONE\n" ++ gap ++ "TWELVE\n";
+    const index: []const []const u8 = &.{ "git", "show", ":a" };
+    try checkWorkflowGit(tmp.dir, &.{ "git", "init", "--initial-branch=main" }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = base });
+    try checkWorkflowGit(tmp.dir, &.{ "git", "add", "--", "a" }, null);
+    try checkWorkflowGit(tmp.dir, &.{
+        "git",    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-m", "base",
+    }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = staged });
+    try checkWorkflowGit(tmp.dir, &.{ "git", "add", "--", "a" }, null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = worktree });
+
+    const root = try tmp.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(root);
+    var app: App = .{
+        .allocator = allocator,
+        .config = .{ .source = .unstaged },
+        .terminal_size = .{ .width = 120, .height = 32 },
+    };
+    defer app.deinit(.{ .allocator = allocator, .io = io });
+    app.repo_session.repo_state.discovery = try testSingleRepoDiscovery(allocator, root);
+    app.repo_session.repo_state.root = try repo_root_capability.RootCapability.openCanonical(root);
+    activateChanges(&app);
+    var ctx: chasen.testing.TestCtx(App.Msg) = undefined;
+    ctx.init(allocator, io);
+    defer ctx.deinit();
+    try app.update(app.handleEvent(.{ .key_press = .{ .codepoint = 'r' } }).?, &ctx.ctx);
+    try drainChangesTasks(&app, &ctx);
+    const tab = chasen.Event{ .key_press = .{ .codepoint = chasen.Key.tab } };
+    try app.update(app.handleEvent(tab).?, &ctx.ctx);
+
+    const space = chasen.Event{ .key_press = .{ .codepoint = ' ' } };
+    try app.update(app.handleEvent(space).?, &ctx.ctx);
+    var unstage = ctx.takeTask(0).?;
+    defer unstage.deinit();
+    try app.update(try unstage.run(), &ctx.ctx);
+    try checkWorkflowGit(tmp.dir, index, base);
+    const pending = ctx.pendingTaskCount();
+    try app.update(app.handleEvent(space).?, &ctx.ctx);
+    try std.testing.expectEqual(pending, ctx.pendingTaskCount());
+    try drainChangesTasks(&app, &ctx);
+
+    const view = changesNavigation(&app).view();
+    try std.testing.expectEqual(2, view.displayedDiffFile().?.hunks.len);
+    try std.testing.expectEqual(0, view.selectedHunkIndex().?);
+    try std.testing.expect(view.diffCursorIsVisible());
+    try app.update(app.handleEvent(space).?, &ctx.ctx);
+    try drainChangesTasks(&app, &ctx);
+    try checkWorkflowGit(tmp.dir, index, staged);
+    const contents = try tmp.dir.readFileAlloc(io, "a", allocator, .limited(4096));
+    defer allocator.free(contents);
+    try std.testing.expectEqualStrings(worktree, contents);
+}

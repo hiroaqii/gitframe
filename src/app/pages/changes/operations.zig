@@ -19,6 +19,7 @@ const projection_component = @import("../../projection_component.zig");
 const diff_hunk_projection = @import("../../../diff/hunk_projection.zig");
 const diff_file = @import("../../../diff/file.zig");
 const diff_patch = @import("../../../diff/patch.zig");
+const diff_presentation_identity = @import("../../../diff/presentation_identity.zig");
 const diff_source = @import("../../../diff/source.zig");
 const auto_reload = @import("../../auto_reload.zig");
 const app_load = @import("../../load.zig");
@@ -622,6 +623,13 @@ pub const View = struct {
             if (self.page.staged_hunks.containsExact(repo_root, path, key)) .{ .remove = key } else .none
         else
             .none;
+        // Removing the last staged hunk retires the mixed projection. A status
+        // refresh alone would expose an older primary missing that hunk.
+        const reload_primary = bundle.authority == .combined and file.hunks.len == 1 and
+            if (self.navigation.selectedFile()) |primary|
+                !diff_presentation_identity.exactEqual(bundle.display_file, primary)
+            else
+                true;
         const patch = diff_patch.formatSingleHunkPatch(
             allocator,
             file,
@@ -640,6 +648,7 @@ pub const View = struct {
             .hunk_index = projected_index,
             .patch = patch,
             .session_mark_mutation = session_mark_mutation,
+            .reload_after_success = reload_primary,
         } };
     }
 
