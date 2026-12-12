@@ -467,74 +467,46 @@ const CoordinateTransform = struct {
     fn mapLine(self: CoordinateTransform, line: u32, direction: TransformDirection) CoordinateTransformError!u32 {
         if (line == 0) return error.InvalidCoordinate;
 
-        var accumulated_delta: i64 = 0;
-        for (self.segments) |segment| {
-            const source_before = segmentBoundary(segment, direction, .source_before);
-            const source_after = segmentBoundary(segment, direction, .source_after);
-            if (line <= source_before) break;
-            if (line <= source_after) return error.UnmappableCoordinate;
-            accumulated_delta = try deltaAfterSegment(accumulated_delta, segment, direction);
-        }
-        return translateCoordinate(line, accumulated_delta);
+        const segment = self.precedingSegment(line, direction, .before) orelse return line;
+        if (line <= segmentBoundary(segment, direction, .source_after)) return error.UnmappableCoordinate;
+        return translateAfterSegment(line, segment, direction);
     }
 
     fn mapGap(self: CoordinateTransform, anchor: GapAnchor, direction: TransformDirection) CoordinateTransformError!u32 {
-        var accumulated_delta: i64 = 0;
-        var boundary_before: ?u32 = null;
-        var boundary_after: ?u32 = null;
+        const segment = self.precedingSegment(anchor.position, direction, anchor.bias) orelse return anchor.position;
+        if (anchor.position < segmentBoundary(segment, direction, .source_after)) {
+            // An after-biased gap can land at the start of a nonempty edit
+            // immediately following zero-width edits at the same position.
+            if (anchor.position != segmentBoundary(segment, direction, .source_before)) return error.UnmappableCoordinate;
+            return segmentBoundary(segment, direction, .target_before);
+        }
+        return translateAfterSegment(anchor.position, segment, direction);
+    }
 
-        for (self.segments) |segment| {
-            const source_before = segmentBoundary(segment, direction, .source_before);
-            const source_after = segmentBoundary(segment, direction, .source_after);
-            const target_before = segmentBoundary(segment, direction, .target_before);
-            const target_after = segmentBoundary(segment, direction, .target_after);
-
-            if (anchor.position < source_before) break;
-            if (anchor.position > source_after) {
-                accumulated_delta = try deltaAfterSegment(accumulated_delta, segment, direction);
-                continue;
-            }
-            if (anchor.position > source_before and anchor.position < source_after) {
-                return error.UnmappableCoordinate;
-            }
-
-            if (source_before == source_after) {
-                // Consecutive zero-width edits at one source gap form one
-                // before/after choice. Segment-entry validation guarantees
-                // that their target boundaries join without a hidden gap.
-                if (boundary_after) |previous| {
-                    if (previous != target_before) return error.InvalidCoordinate;
-                } else {
-                    boundary_before = target_before;
-                }
-                boundary_after = target_after;
-                accumulated_delta = try deltaAfterSegment(accumulated_delta, segment, direction);
-                continue;
-            }
-
-            const mapped_boundary = if (anchor.position == source_before) target_before else target_after;
-            if (boundary_after) |previous| {
-                if (previous != mapped_boundary) return error.InvalidCoordinate;
+    // closePendingEdit validates monotone boundaries on both axes. A line
+    // precedes edits at its own gap. Only an after-biased gap includes all
+    // edits starting there, even when several share a zero-width boundary.
+    fn precedingSegment(
+        self: CoordinateTransform,
+        position: u32,
+        direction: TransformDirection,
+        bias: GapBias,
+    ) ?EditSegment {
+        var low: usize = 0;
+        var high = self.segments.len;
+        var preceding: ?EditSegment = null;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            const segment = self.segments[middle];
+            const start = segmentBoundary(segment, direction, .source_before);
+            if (start < position or (start == position and bias == .after)) {
+                preceding = segment;
+                low = middle + 1;
             } else {
-                boundary_before = mapped_boundary;
+                high = middle;
             }
-            boundary_after = mapped_boundary;
-
-            if (anchor.position == source_after) {
-                accumulated_delta = try deltaAfterSegment(accumulated_delta, segment, direction);
-                continue;
-            }
-            break;
         }
-
-        if (boundary_before) |before| {
-            const after = boundary_after orelse before;
-            return switch (anchor.bias) {
-                .before => before,
-                .after => after,
-            };
-        }
-        return translateCoordinate(anchor.position, accumulated_delta);
+        return preceding;
     }
 };
 
@@ -562,11 +534,12 @@ fn segmentBoundary(segment: EditSegment, direction: TransformDirection, boundary
     };
 }
 
-fn deltaAfterSegment(accumulated_delta: i64, segment: EditSegment, direction: TransformDirection) CoordinateTransformError!i64 {
-    const source_width = segmentBoundary(segment, direction, .source_after) - segmentBoundary(segment, direction, .source_before);
-    const target_width = segmentBoundary(segment, direction, .target_after) - segmentBoundary(segment, direction, .target_before);
-    const segment_delta = @as(i64, target_width) - @as(i64, source_width);
-    return std.math.add(i64, accumulated_delta, segment_delta) catch error.InvalidCoordinate;
+fn translateAfterSegment(position: u32, segment: EditSegment, direction: TransformDirection) CoordinateTransformError!u32 {
+    // The validated end boundaries already include the cumulative delta.
+    const source = segmentBoundary(segment, direction, .source_after);
+    const target = segmentBoundary(segment, direction, .target_after);
+    std.debug.assert(position >= source);
+    return translateCoordinate(position, @as(i64, target) - @as(i64, source));
 }
 
 fn translateCoordinate(coordinate: u32, delta: i64) CoordinateTransformError!u32 {
@@ -679,7 +652,10 @@ fn closePendingEdit(
 
     const expected_new_before = try translateCoordinate(segment.old_before_gap, accumulated_delta.*);
     if (segment.new_before_gap != expected_new_before) return error.InvalidCoordinate;
-    const next_delta = try deltaAfterSegment(accumulated_delta.*, segment, .forward);
+    const old_width = segment.old_after_gap - segment.old_before_gap;
+    const new_width = segment.new_after_gap - segment.new_before_gap;
+    const delta = @as(i64, new_width) - @as(i64, old_width);
+    const next_delta = std.math.add(i64, accumulated_delta.*, delta) catch return error.InvalidCoordinate;
     const expected_new_after = try translateCoordinate(segment.old_after_gap, next_delta);
     if (segment.new_after_gap != expected_new_after) return error.InvalidCoordinate;
 
@@ -958,6 +934,15 @@ test "coordinate transform combines touching zero-width edits by gap bias" {
         \\+first
         \\@@ -5,0 +7,1 @@
         \\+second
+        \\@@ -6,1 +7,0 @@
+        \\-third
+        \\@@ -7,1 +7,0 @@
+        \\-fourth
+        \\@@ -8,2 +8,2 @@
+        \\-old one
+        \\-old two
+        \\+new one
+        \\+new two
         \\
     );
 
@@ -968,6 +953,14 @@ test "coordinate transform combines touching zero-width edits by gap bias" {
     try std.testing.expectEqual(@as(u32, 7), try transform.mapGapForward(.{ .position = 5, .bias = .after }));
     try std.testing.expectEqual(@as(u32, 5), try transform.mapGapInverse(.{ .position = 6, .bias = .before }));
     try std.testing.expectEqual(@as(u32, 5), try transform.mapGapInverse(.{ .position = 6, .bias = .after }));
+    try std.testing.expectEqual(@as(u32, 5), try transform.mapGapInverse(.{ .position = 7, .bias = .before }));
+    try std.testing.expectEqual(@as(u32, 7), try transform.mapGapInverse(.{ .position = 7, .bias = .after }));
+    try std.testing.expectError(error.UnmappableCoordinate, transform.mapGapForward(.{ .position = 8, .bias = .after }));
+    try std.testing.expectError(error.UnmappableCoordinate, transform.mapGapInverse(.{ .position = 8, .bias = .before }));
+    try std.testing.expectEqual(@as(u32, 5), try transform.mapLineForward(5));
+    try std.testing.expectError(error.UnmappableCoordinate, transform.mapLineForward(6));
+    try std.testing.expectError(error.UnmappableCoordinate, transform.mapLineInverse(7));
+    try std.testing.expectEqual(@as(u32, 10), try transform.mapLineInverse(10));
 }
 
 test "coordinate transform rejects malformed coordinates and discontinuous segment deltas" {
