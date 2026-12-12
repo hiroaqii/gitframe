@@ -127,22 +127,6 @@ pub const LoadedDiff = struct {
         };
     }
 
-    fn shouldIncludeVisibleNode(
-        self: *const LoadedDiff,
-        node_index: usize,
-        hide_reviewed: bool,
-        status_filter: ChangedFileFilter,
-    ) bool {
-        if (!self.tree.isVisible(node_index, &self.collapsed_dirs)) return false;
-        const node = self.tree.nodes[node_index];
-        if (!hide_reviewed and status_filter == .all) return true;
-
-        return switch (node.kind) {
-            .file => self.shouldIncludeFileNode(node_index, hide_reviewed, status_filter),
-            .repo_root, .directory => self.hasMatchingFileDescendant(node_index, hide_reviewed, status_filter),
-        };
-    }
-
     pub fn shouldIncludeFileNode(self: *const LoadedDiff, node_index: usize, hide_reviewed: bool, status_filter: ChangedFileFilter) bool {
         if (hide_reviewed and self.isReviewedFileNode(node_index)) return false;
         return status_filter.matches(self.tree.nodes[node_index].status);
@@ -156,20 +140,6 @@ pub const LoadedDiff = struct {
     fn isReviewedFileNode(self: *const LoadedDiff, node_index: usize) bool {
         const file_index = self.tree.nodes[node_index].diffFileIndex() orelse return false;
         return file_index < self.reviewed_files.len and self.reviewed_files[file_index];
-    }
-
-    fn hasMatchingFileDescendant(self: *const LoadedDiff, directory_index: usize, hide_reviewed: bool, status_filter: ChangedFileFilter) bool {
-        if (directory_index >= self.tree.nodes.len) return false;
-
-        const directory = self.tree.nodes[directory_index];
-        if (directory.kind != .directory and directory.kind != .repo_root) return false;
-
-        for (self.tree.nodes, 0..) |node, index| {
-            if (node.kind != .file) continue;
-            if (directory.kind == .directory and !file_tree.isPathAncestor(directory.path, node.path)) continue;
-            if (self.shouldIncludeFileNode(index, hide_reviewed, status_filter)) return true;
-        }
-        return false;
     }
 
     pub fn materializedVisibleNodes(self: *const LoadedDiff) ?[]const usize {
@@ -321,17 +291,90 @@ const PreparedVisibleNodeRebuild = struct {
         status_filter: ChangedFileFilter,
     ) void {
         const target = self.target;
-        const candidate = self.candidate;
+        std.debug.assert(self.tree_node_count == target.tree.nodes.len);
+        std.debug.assert(self.candidate.len >= self.tree_node_count);
+        const buffer = self.candidate[0..self.tree_node_count];
         var count: usize = 0;
-        for (0..self.tree_node_count) |index| {
-            if (!target.shouldIncludeVisibleNode(index, hide_reviewed, status_filter)) continue;
-            candidate[count] = index;
-            count += 1;
+        if (hide_reviewed or status_filter != .all) {
+            count = self.filteredNodes(buffer, hide_reviewed, status_filter);
+        } else {
+            for (0..self.tree_node_count) |index| {
+                if (!target.tree.isVisible(index, &target.collapsed_dirs)) continue;
+                buffer[count] = index;
+                count += 1;
+            }
         }
-        target.visible_nodes = candidate;
+        target.visible_nodes = self.candidate;
         target.visible_node_count = count;
         self.* = undefined;
     }
+
+    fn filteredNodes(
+        self: *const PreparedVisibleNodeRebuild,
+        buffer: []usize,
+        hide_reviewed: bool,
+        status_filter: ChangedFileFilter,
+    ) usize {
+        const target = self.target;
+        const nodes = target.tree.nodes;
+        var count: usize = 0;
+        for (nodes, 0..) |node, index| {
+            if (node.kind != .file) continue;
+            if (!target.shouldIncludeFileNode(index, hide_reviewed, status_filter)) continue;
+            buffer[count] = index;
+            count += 1;
+        }
+        if (count == 0) return 0;
+
+        // Children need not be adjacent in display order. Index matching
+        // paths in the same buffer, including files hidden beneath folds.
+        const files = buffer[0..count];
+        std.mem.sortUnstable(usize, files, nodes, pathLessThan);
+        for (nodes, 0..) |node, index| {
+            switch (node.kind) {
+                .file => continue,
+                .repo_root => {},
+                .directory => {
+                    const query: DirectoryPrefix = .{ .nodes = nodes, .path = node.path };
+                    if (std.sort.binarySearch(usize, files, query, DirectoryPrefix.compare) == null) continue;
+                },
+            }
+            buffer[count] = index;
+            count += 1;
+        }
+
+        // Each node occurs at most once. Restore display order before
+        // compacting in place so the cursor still addresses the same rows.
+        const matches = buffer[0..count];
+        std.mem.sortUnstable(usize, matches, {}, std.sort.asc(usize));
+        var visible: usize = 0;
+        for (matches) |index| {
+            if (!target.tree.isVisible(index, &target.collapsed_dirs)) continue;
+            buffer[visible] = index;
+            visible += 1;
+        }
+        return visible;
+    }
+
+    fn pathLessThan(nodes: []const file_tree.Node, left: usize, right: usize) bool {
+        return std.mem.lessThan(u8, nodes[left].path, nodes[right].path);
+    }
+
+    const DirectoryPrefix = struct {
+        nodes: []const file_tree.Node,
+        path: []const u8,
+
+        // Compare the virtual prefix "path/" without allocating it. All
+        // descendants compare equal, including non-UTF-8 repository paths.
+        fn compare(self: DirectoryPrefix, index: usize) std.math.Order {
+            const file = self.nodes[index].path;
+            const prefix = file[0..@min(file.len, self.path.len)];
+            const order = std.mem.order(u8, self.path, prefix);
+            if (order != .eq) return order;
+            if (file.len == self.path.len) return .gt;
+            return std.math.order(@as(u8, '/'), file[self.path.len]);
+        }
+    };
 };
 
 test "diff root expansion keeps repository root children in filtered projection" {
@@ -465,4 +508,36 @@ test "prepared visible node rebuild commits infallibly after fold changes" {
     expanded.commit(false, .all);
     try std.testing.expectEqual(@as(usize, 2), loaded.visibleNodeCount());
     try std.testing.expectEqual(@as(?usize, 1), loaded.visibleNodeAt(1));
+}
+
+test "filtered tree respects path boundaries and folded status-only matches in display order" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const nodes = [_]file_tree.Node{
+        .{ .kind = .repo_root, .name = "repo", .path = "", .depth = 0, .target = .repo_root },
+        .{ .kind = .directory, .name = "src", .path = "src", .depth = 1 },
+        .{ .kind = .directory, .name = "app", .path = "src/app", .depth = 2 },
+        .{ .kind = .file, .name = "application", .path = "src/application", .depth = 2, .status = .modified, .target = .{ .diff_file = 0 } },
+        .{ .kind = .file, .name = "src-other", .path = "src-other", .depth = 1, .status = .modified, .target = .{ .diff_file = 1 } },
+        .{ .kind = .file, .name = "new", .path = "src/app/new", .depth = 3, .status = .added, .target = .{ .status_entry = 0 } },
+    };
+    var loaded: LoadedDiff = .{
+        .text = "",
+        .document = .{ .files = &.{} },
+        .file_text_eligibility = &.{},
+        .tree = .{ .nodes = &nodes },
+        .bytes = 0,
+        .lines = 0,
+    };
+    try loaded.rebuildVisibleNodes(allocator, false, .deleted);
+    try std.testing.expectEqualSlices(usize, &.{}, loaded.materializedVisibleNodes().?);
+    try loaded.rebuildVisibleNodes(allocator, false, .modified);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 3, 4 }, loaded.materializedVisibleNodes().?);
+    try file_tree.collapse(allocator, &loaded.collapsed_dirs, "src/app");
+    try loaded.rebuildVisibleNodes(allocator, true, .added);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2 }, loaded.materializedVisibleNodes().?);
+    file_tree.expand(&loaded.collapsed_dirs, "src/app");
+    try loaded.rebuildVisibleNodes(allocator, false, .all);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2, 3, 4, 5 }, loaded.materializedVisibleNodes().?);
 }
